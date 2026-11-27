@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="uz" data-theme="dark">
+<html lang="uz" data-theme="light">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0">
@@ -8,15 +8,11 @@
     <meta name="description" content="RIVION - Sarvarbek Rahmonjonov tomonidan yaratilgan, yoshlar uchun xavfsiz va zamonaviy ijtimoiy tarmoq.">
     <meta name="keywords" content="RIVION, Sarvarbek Rahmonjonov, ijtimoiy tarmoq, Uzbekistan, dasturlash, networking">
     <meta name="author" content="Sarvarbek Rahmonjonov">
-    <meta name="theme-color" content="#0a0a0f">
+    <meta name="theme-color" content="#3b5998">
 
     <!-- Favicon -->
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' style='stop-color:%23fff'/%3E%3Cstop offset='100%25' style='stop-color:%234f8fff'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='100' height='100' rx='22' fill='%230a0a0f'/%3E%3Cpath d='M25 20 H55 C72 20 80 30 80 42 C80 54 72 64 55 64 H40 L75 85 H58 L25 64 V20 Z M40 33 V51 H55 C63 51 66 47 66 42 C66 37 63 33 55 33 H40 Z' fill='url(%23g)'/%3E%3C/svg%3E">
 
-    <!-- Fonts: Syne (display) + DM Sans (body) -->
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Syne:wght@400;600;700;800&family=DM+Sans:ital,opsz,wght@0,9..40,300;0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,300&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
 
     <!-- OG -->
@@ -28,10 +24,6 @@
     <meta property="og:image" content="https://rivion.vercel.app/og-logo.png">
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:creator" content="@Sarvarbek_Dev">
-    <!-- Keshni cheklash uchun teglar -->
-    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
-    <meta http-equiv="Pragma" content="no-cache">
-    <meta http-equiv="Expires" content="0">
 
     <!-- Structured Data -->
     <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"RIVION","operatingSystem":"Web","applicationCategory":"SocialNetworkingApplication","author":{"@type":"Person","name":"Sarvarbek Rahmonjonov"},"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}</script>
@@ -41,7 +33,7 @@
     <link rel="stylesheet" href="main.css">
 </head>
 
-<body class="dark-mode">
+<body class="light-mode">
 
 <!-- ========================================
      SIDE DRAWER (Mobile Menu)
@@ -53,7 +45,7 @@
         </button>
         <div class="user-info-mini">
             <div class="drawer-avatar-wrap">
-                <img id="drawerAvatar" src="assets/default-avatar.png" alt="User">
+                <img id="drawerAvatar" src="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Crect width=%27100%27 height=%27100%27 fill=%27%23cfd4db%27/%3E%3Ccircle cx=%2750%27 cy=%2738%27 r=%2718%27 fill=%27%23fff%27/%3E%3Cpath d=%27M14 100c0-22 16-36 36-36s36 14 36 36z%27 fill=%27%23fff%27/%3E%3C/svg%3E" alt="User">
                 <span class="online-dot"></span>
             </div>
             <div>
@@ -69,7 +61,7 @@
 
         <div class="menu-item premium-link" onclick="buyPremium()">
             <span class="menu-icon-wrap premium-glow">
-                <i class="fas fa-sparkles"></i>
+                <i class="fas fa-wand-magic-sparkles"></i>
             </span>
             <span>RIVION Premium</span>
             <span class="menu-badge new">NEW</span>
@@ -195,7 +187,7 @@
 
             <!-- User Avatar Dropdown -->
             <div class="nav-user" id="navUserMenu">
-                <img id="userAvatar" src="assets/default-avatar.png" alt="Profil" class="top-avatar">
+                <img id="userAvatar" src="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Crect width=%27100%27 height=%27100%27 fill=%27%23cfd4db%27/%3E%3Ccircle cx=%2750%27 cy=%2738%27 r=%2718%27 fill=%27%23fff%27/%3E%3Cpath d=%27M14 100c0-22 16-36 36-36s36 14 36 36z%27 fill=%27%23fff%27/%3E%3C/svg%3E" alt="Profil" class="top-avatar">
                 <div class="nav-user-info">
                     <span id="userNameDisplay" class="u-name">Yuklanmoqda...</span>
                 </div>
@@ -239,7 +231,7 @@
                 <li data-section="notifications" role="menuitem" tabindex="0">
                     <i class="fas fa-bell"></i>
                     <span>Bildirishnomalar</span>
-                    <span class="badge" id="sidebarNotifBadge">3</span>
+                    <span class="badge" id="sidebarNotifBadge" style="display:none;"></span>
                 </li>
                 <li data-section="bookmarks" role="menuitem" tabindex="0">
                     <i class="fas fa-bookmark"></i>
@@ -276,7 +268,7 @@
         <div class="stories-scroll">
             <div class="story-item add-story" onclick="openAddStory()">
                 <div class="story-avatar-wrap">
-                    <img id="storyMyAvatar" src="assets/default-avatar.png" alt="Story qo'shish">
+                    <img id="storyMyAvatar" src="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Crect width=%27100%27 height=%27100%27 fill=%27%23cfd4db%27/%3E%3Ccircle cx=%2750%27 cy=%2738%27 r=%2718%27 fill=%27%23fff%27/%3E%3Cpath d=%27M14 100c0-22 16-36 36-36s36 14 36 36z%27 fill=%27%23fff%27/%3E%3C/svg%3E" alt="Story qo'shish">
                     <div class="story-add-btn"><i class="fas fa-plus"></i></div>
                 </div>
                 <span>Sizniki</span>
@@ -287,7 +279,7 @@
     <div class="post-box threads-composer">
         <div class="post-input-wrapper">
             <div class="avatar-column">
-                <img id="inputAvatar" src="assets/default-avatar.png" alt="" class="mini-avatar">
+                <img id="inputAvatar" src="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Crect width=%27100%27 height=%27100%27 fill=%27%23cfd4db%27/%3E%3Ccircle cx=%2750%27 cy=%2738%27 r=%2718%27 fill=%27%23fff%27/%3E%3Cpath d=%27M14 100c0-22 16-36 36-36s36 14 36 36z%27 fill=%27%23fff%27/%3E%3C/svg%3E" alt="" class="mini-avatar">
                 <div class="threads-line-connector"></div> </div>
             <div class="textarea-wrap">
                 <textarea id="postText" placeholder="Nima yangiliklar?" rows="1" maxlength="2000"></textarea>
@@ -413,6 +405,7 @@
                 </div>
                 <div id="all-users-grid" class="users-grid"></div>
             </div>
+            <div id="explore-posts" class="posts-container" style="display:none;"></div>
         </div><!-- /explore-section -->
 
 
@@ -476,12 +469,6 @@
                         <div class="toggle-knob"></div>
                     </div>
                 </label>
-                <label class="toggle-row">
-                    <span>Duet qilishga ruxsat</span>
-                    <div class="toggle-switch" data-option="duet">
-                        <div class="toggle-knob"></div>
-                    </div>
-                </label>
             </div>
         </div>
         <div class="modal-footer">
@@ -536,20 +523,20 @@
                 </div>
 
                 <!-- Active Chat Window -->
-                <div id="active-chat-window" class="chat-window" style="display:none;" role="region" aria-label="Suhbat oynasi">
+                <div id="active-chat-window" class="chat-window" role="region" aria-label="Suhbat oynasi">
                     <div class="active-chat-header">
                         <div class="header-left">
                             <button onclick="backToInbox()" class="back-btn" aria-label="Orqaga">
                                 <i class="fas fa-arrow-left"></i>
                             </button>
-                            <div class="user-meta" onclick="viewUserProfile()" role="button" tabindex="0">
+                            <div class="user-meta" onclick="viewUserProfile(window.selectedUserId)" role="button" tabindex="0">
                                 <div class="avatar-wrapper">
-                                    <img id="main-chat-user-img" src="assets/default-avatar.png" alt="User">
-                                    <span class="online-badge" id="chatOnlineBadge"></span>
+                                    <img id="main-chat-user-img" src="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Crect width=%27100%27 height=%27100%27 fill=%27%23cfd4db%27/%3E%3Ccircle cx=%2750%27 cy=%2738%27 r=%2718%27 fill=%27%23fff%27/%3E%3Cpath d=%27M14 100c0-22 16-36 36-36s36 14 36 36z%27 fill=%27%23fff%27/%3E%3C/svg%3E" alt="User">
+                                    <span class="online-badge" id="chatOnlineBadge" style="display:none;"></span>
                                 </div>
                                 <div class="text-info">
                                     <span id="main-chat-user-name" class="chat-user-name">Foydalanuvchi</span>
-                                    <span class="status-text" id="chatStatusText">online</span>
+                                    <span class="status-text" id="chatStatusText"></span>
                                 </div>
                             </div>
                         </div>
@@ -595,6 +582,7 @@
                         </div>
                     </div>
                 </div><!-- /active-chat-window -->
+                <div class="chat-empty-pane"><i class="far fa-comments"></i><p>Suhbatni tanlang yoki yangi xabar boshlang</p></div>
 
             </div>
         </div><!-- /chat-section -->
@@ -602,9 +590,9 @@
 
        <div id="meetings-section" class="content-section">
     <div class="community-header">
-        <h2>Friends</h2>
-        <button onclick="openDiscoveryModal()" class="create-post-btn">
-            <i class="fas fa-plus"></i> Post qo'yish
+        <h2>Hamjamiyat</h2>
+        <button onclick="openCommunityCreate()" id="commCreateBtn" class="create-post-btn">
+            <i class="fas fa-plus"></i> E'lon qo'yish
         </button>
     </div>
 
@@ -749,6 +737,10 @@
 ===================== -->
 <div id="profile-section" class="content-section">
     <div class="rivion-profile-wrapper">
+        <div class="profile-cover" id="profileCover">
+            <label for="cover-upload" class="cover-upload-btn" title="Muqovani o'zgartirish"><i class="fas fa-camera"></i> Muqova</label>
+            <input type="file" id="cover-upload" hidden accept="image/*">
+        </div>
         
         <!-- 1. Header: Ism, Username va Avatar -->
         <div class="rivion-header">
@@ -768,7 +760,7 @@
             </div>
             
             <div class="header-avatar">
-                <img id="user-profile-img" src="assets/default-avatar.png" alt="Profil rasmi">
+                <img id="user-profile-img" src="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Crect width=%27100%27 height=%27100%27 fill=%27%23cfd4db%27/%3E%3Ccircle cx=%2750%27 cy=%2738%27 r=%2718%27 fill=%27%23fff%27/%3E%3Cpath d=%27M14 100c0-22 16-36 36-36s36 14 36 36z%27 fill=%27%23fff%27/%3E%3C/svg%3E" alt="Profil rasmi">
                 <label for="profile-upload" class="avatar-upload-btn" title="Rasmni o'zgartirish">
                     <i class="fas fa-plus"></i>
                 </label>
@@ -795,6 +787,8 @@
         </div>
 
         <!-- 3. Statistika (Yonma-yon) -->
+        <div class="profile-links" id="profileLinks"></div>
+
         <div class="rivion-stats">
             <div class="stat-avatars"></div>
             <span class="clickable" onclick="showConnections('followers')">
@@ -845,6 +839,8 @@
     </div>
 </div>
 
+    </section><!-- /feed-area -->
+
     <!-- RIGHT WIDGETS SIDEBAR -->
     <aside class="right-widgets" role="complementary" aria-label="Widget panel">
 
@@ -866,38 +862,8 @@
                 <h4><i class="fas fa-hashtag"></i> Trending</h4>
             </div>
             <div id="widgetTrending" class="widget-trending-list">
-                <div class="trending-tag-item" onclick="searchByTag('rivion')">
-                    <span class="tag-rank">1</span>
-                    <div class="tag-info">
-                        <strong>#rivion</strong>
-                        <span>2.4K post</span>
-                    </div>
-                    <i class="fas fa-fire trending-fire"></i>
-                </div>
-                <div class="trending-tag-item" onclick="searchByTag('uzbektech')">
-                    <span class="tag-rank">2</span>
-                    <div class="tag-info">
-                        <strong>#uzbektech</strong>
-                        <span>1.8K post</span>
-                    </div>
-                </div>
-                <div class="trending-tag-item" onclick="searchByTag('coding')">
-                    <span class="tag-rank">3</span>
-                    <div class="tag-info">
-                        <strong>#coding</strong>
-                        <span>956 post</span>
-                    </div>
-                </div>
-                <div class="trending-tag-item" onclick="searchByTag('startup')">
-                    <span class="tag-rank">4</span>
-                    <div class="tag-info">
-                        <strong>#startup</strong>
-                        <span>743 post</span>
-                    </div>
-                </div>
             </div>
         </div>
-
         <!-- Suggested Users -->
         <div class="widget-card glass-card">
             <div class="widget-header">
@@ -963,7 +929,7 @@
 
      <div class="m-nav-item" data-section="profile">
         <div class="avatar-container-nav">
-            <img id="mobileProfileAvatar" src="assets/default-avatar.png" alt="Profil" class="mob-nav-avatar">
+            <img id="mobileProfileAvatar" src="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Crect width=%27100%27 height=%27100%27 fill=%27%23cfd4db%27/%3E%3Ccircle cx=%2750%27 cy=%2738%27 r=%2718%27 fill=%27%23fff%27/%3E%3Cpath d=%27M14 100c0-22 16-36 36-36s36 14 36 36z%27 fill=%27%23fff%27/%3E%3C/svg%3E" alt="Profil" class="mob-nav-avatar">
         </div>
     </div>
 </nav>
@@ -978,7 +944,7 @@
         <button class="close-modal-x" onclick="closeProfileModal()"><i class="fas fa-times"></i></button>
         <div class="up-cover"></div>
         <div class="up-body">
-            <img id="p-modal-img" src="assets/default-avatar.png" class="up-avatar" alt="User">
+            <img id="p-modal-img" src="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 100 100%27%3E%3Crect width=%27100%27 height=%27100%27 fill=%27%23cfd4db%27/%3E%3Ccircle cx=%2750%27 cy=%2738%27 r=%2718%27 fill=%27%23fff%27/%3E%3Cpath d=%27M14 100c0-22 16-36 36-36s36 14 36 36z%27 fill=%27%23fff%27/%3E%3C/svg%3E" class="up-avatar" alt="User">
             <div class="up-info">
                 <h2 id="p-modal-name">Ism</h2>
                 <span id="p-modal-username" class="username-tag">@username</span>
@@ -1223,9 +1189,9 @@
             <div class="interests-section">
                 <h4>💻 Texnologiyalar</h4>
                 <div class="interests-grid">
-                    <span class="interest-tag active">Python</span>
-                    <span class="interest-tag active">JavaScript</span>
-                    <span class="interest-tag active">Frontend</span>
+                    <span class="interest-tag">Python</span>
+                    <span class="interest-tag">JavaScript</span>
+                    <span class="interest-tag">Frontend</span>
                     <span class="interest-tag">AI/ML</span>
                     <span class="interest-tag">Backend</span>
                     <span class="interest-tag">DevOps</span>
@@ -1237,7 +1203,7 @@
             <div class="interests-section">
                 <h4>🎨 Dizayn & Ijod</h4>
                 <div class="interests-grid">
-                    <span class="interest-tag active">UI/UX</span>
+                    <span class="interest-tag">UI/UX</span>
                     <span class="interest-tag">Grafik dizayn</span>
                     <span class="interest-tag">Motion Design</span>
                     <span class="interest-tag">3D</span>
@@ -1248,8 +1214,8 @@
             <div class="interests-section">
                 <h4>🎵 Musiqa & San'at</h4>
                 <div class="interests-grid">
-                    <span class="interest-tag active">Music Production</span>
-                    <span class="interest-tag active">FL Studio</span>
+                    <span class="interest-tag">Music Production</span>
+                    <span class="interest-tag">FL Studio</span>
                     <span class="interest-tag">Rap</span>
                     <span class="interest-tag">Jazz</span>
                     <span class="interest-tag">Gitara</span>
@@ -1337,6 +1303,33 @@
     </div>
 </div>
  
+
+<!-- Guruh yaratish -->
+<div id="create-group-modal" class="modal-overlay" style="display:none;" role="dialog" aria-modal="true">
+    <div class="reel-modal-card glass-card">
+        <div class="modal-header"><h3>Yangi guruh</h3><button class="close-dot" onclick="document.getElementById('create-group-modal').style.display='none'"><i class="fas fa-times"></i></button></div>
+        <div class="modal-body">
+            <div class="form-group-sub"><label>Guruh nomi</label><input type="text" id="grp-name" maxlength="50" placeholder="Masalan: Andijon dasturchilari"></div>
+            <div class="form-group-sub"><label>Kategoriya</label><input type="text" id="grp-cat" maxlength="30" placeholder="Tech, Sport, Musiqa..."></div>
+            <div class="form-group-sub"><label>Turi</label><select id="grp-type"><option value="public">Ochiq</option><option value="private">Yopiq</option></select></div>
+            <div class="form-group-sub"><label>Tavsif</label><textarea id="grp-desc" rows="3" maxlength="300" placeholder="Guruh maqsadi..."></textarea></div>
+        </div>
+        <div class="modal-footer"><button class="btn-secondary" onclick="document.getElementById('create-group-modal').style.display='none'">Bekor</button><button class="btn-primary" onclick="createGroup()">Yaratish</button></div>
+    </div>
+</div>
+<!-- Tadbir yaratish -->
+<div id="create-event-modal" class="modal-overlay" style="display:none;" role="dialog" aria-modal="true">
+    <div class="reel-modal-card glass-card">
+        <div class="modal-header"><h3>Yangi tadbir</h3><button class="close-dot" onclick="document.getElementById('create-event-modal').style.display='none'"><i class="fas fa-times"></i></button></div>
+        <div class="modal-body">
+            <div class="form-group-sub"><label>Nomi</label><input type="text" id="evt-title" maxlength="80" placeholder="Tadbir nomi"></div>
+            <div class="form-group-sub"><label>Vaqti</label><input type="text" id="evt-date" maxlength="40" placeholder="Masalan: 15-dekabr, 18:00"></div>
+            <div class="form-group-sub"><label>Joy</label><input type="text" id="evt-loc" maxlength="60" placeholder="Manzil yoki Onlayn"></div>
+            <div class="form-group-sub"><label>Tavsif</label><textarea id="evt-desc" rows="3" maxlength="300"></textarea></div>
+        </div>
+        <div class="modal-footer"><button class="btn-secondary" onclick="document.getElementById('create-event-modal').style.display='none'">Bekor</button><button class="btn-primary" onclick="createEvent()">Yaratish</button></div>
+    </div>
+</div>
 <div id="quick-create-sheet" class="bottom-sheet" style="display:none;" role="dialog" aria-modal="true">
     <div class="bottom-sheet-overlay" onclick="closeQuickCreate()"></div>
     <div class="bottom-sheet-inner">
@@ -1409,13 +1402,7 @@
      ======================================== -->
 <div id="toastContainer" class="toast-container" aria-live="polite" aria-atomic="false"></div>
 
-<script>
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js')
-      .then(() => console.log("Rivion PWA tayyor!"))
-      .catch(err => console.log("Xatolik:", err));
-  }
-</script>
+
 
 
 <div id="post-detail-modal" class="post-modal" style="display: none;">
@@ -1451,21 +1438,17 @@
 </div>
 
 
-<script>
-  if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => {
-      navigator.serviceWorker.register('/sw.js')
-        .then(reg => console.log('Service Worker OK!'))
-        .catch(err => console.log('SW Error:', err));
-    });
-  }
-</script>
+
 
 <!-- ========================================
      SCRIPTS
      ======================================== -->
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script type="module" src="main.js"></script>
+<script>
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+  }
+</script>
 
 </body>
 </html>

@@ -1,11 +1,10 @@
 // ============================================================
-// RIVION — main.js (v2.1 — Cheksizlik muammolari to'liq tuzatildi)
+// RIVION — main.js  (v3.0)
 // Muallif: Sarvarbek Rahmonjonov
+// v3.0: xatolar tuzatildi, chat qayta yozildi (rasm, emoji, o'qildi,
+//       typing, online status), barcha "tez kunda" tugmalar ishlaydi.
 // ============================================================
-
-// 1. Supabase modulini import qilish (Siz yozgan usul)
-import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm";
-import { auth, db, onAuthStateChanged } from './firebase-config.js';
+import { auth, db, supabase, onAuthStateChanged } from './firebase-config.js';
 import {
     collection, addDoc, setDoc, getDoc, doc, deleteDoc,
     query, where, limit, orderBy, onSnapshot, getDocs,
@@ -14,3227 +13,2194 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
 import { updateProfile, signOut } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
 
-// NAMOUNA (Bunday holatda qolib ketgan bo'lsa xato beradi):
-// const supabaseUrl = 'https://your-project-id.supabase.co';
+window.db = db; window.auth = auth; window.supabase = supabase;
 
-// TO'G'RI VARIANT (Sizning Supabase loyihangiz ma'lumotlari bo'lishi shart):
-const supabaseUrl = 'https://bcgwrbfsfrcxiyhpajve.supabase.co'; 
-const supabaseKey = 'sb_publishable_yu9Pqq7bNOJhWt7nV8ITfQ_uqNK1n-a'; // API Keys bo'limidagi default anon keyingiz
-
-// Supabase mijozini yaratish va global qilish
-const supabase = createClient(supabaseUrl, supabaseKey);
-// Global obyektlar
-window.db = db;
-window.supabase = supabase;
-window.auth = auth;
-window.openComments = function() { /* kodlar */ };
-window.shareReelBtn = function() { /* kodlar */ };
-window.deleteReel = function(docId) { /* kodlar */ };
 // ============================================================
-// 🔧 FIX #1 — GLOBAL IMAGE ERROR (Cheksiz loop oldini olish)
-// Muammo: onerror handler o'zi ham error bersa loop yuzaga keladi
-// Yechim: onerror null qilishdan oldin yagona fallback ishlatish
+// YORDAMCHILAR
 // ============================================================
-const DEFAULT_AVATAR_BASE = 'https://ui-avatars.com/api/?background=1a1a35&color=4f8fff&size=100&bold=true&name=';
+const $ = (id) => document.getElementById(id);
+const ONLINE_MS = 3 * 60 * 1000;
 
-function getFallbackAvatar(name) {
-    return `${DEFAULT_AVATAR_BASE}${encodeURIComponent(name || 'User')}`;
+function escapeHTML(str) {
+    return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;');
+}
+const esc = escapeHTML;
+
+// Faqat xavfsiz URL (http/https/data:image/blob) — aks holda bo'sh
+function safeUrl(u) {
+    if (typeof u !== 'string') return '';
+    const s = u.trim();
+    return /^(https?:\/\/|data:image\/|data:video\/|blob:)/i.test(s) ? s : '';
 }
 
-// Global img error handler — faqat bir marta ishga tushadi
-document.addEventListener('error', function(e) {
-    if (e.target.tagName !== 'IMG') return;
-    // FIX: data-fallback-set atributi orqali ikkinchi marta loop bo'lmaydi
-    if (e.target.getAttribute('data-fallback-set') === 'true') return;
-    e.target.setAttribute('data-fallback-set', 'true');
-    e.target.onerror = null;
-    e.target.src = getFallbackAvatar(e.target.getAttribute('data-name') || 'User');
+// Oflayn ishlaydigan avatar (ism bosh harfi bilan)
+function fallbackAvatar(name) {
+    const n = (name && String(name).trim()) || '?';
+    const ch = esc(n[0].toUpperCase());
+    let h = 0; for (const c of n) h = (h * 31 + c.charCodeAt(0)) % 360;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="hsl(${h},35%,55%)"/><text x="50" y="66" font-size="48" font-family="Arial" font-weight="bold" fill="#fff" text-anchor="middle">${ch}</text></svg>`;
+    return 'data:image/svg+xml,' + encodeURIComponent(svg);
+}
+const avatarOf = (url, name) => safeUrl(url) || fallbackAvatar(name);
+
+// Rasm xatosi: bitta marta fallback (cheksiz loop yo'q)
+document.addEventListener('error', (e) => {
+    const t = e.target;
+    if (!t || t.tagName !== 'IMG' || t.dataset.fb === '1') return;
+    t.dataset.fb = '1';
+    t.src = fallbackAvatar(t.dataset.name || t.alt || 'U');
 }, true);
 
-// ============================================================
-// 🔧 FIX #2 — setSafeImage (Loop-xavfsiz versiya)
-// Muammo: onerror ichida onerror o'rnatilishi rekursiyaga olib keladi
-// Yechim: bir marta fallback, keyin null qilish
-// ============================================================
-function setSafeImage(imgEl, photoURL, displayName) {
-    if (!imgEl) return;
-    // Har safar data-fallback-set ni tozalash — yangi url uchun
-    imgEl.removeAttribute('data-fallback-set');
-    imgEl.setAttribute('data-name', displayName || 'User');
-
-    const fallback = getFallbackAvatar(displayName);
-    imgEl.onerror = function() {
-        this.onerror = null; // Loop to'xtatish
-        this.setAttribute('data-fallback-set', 'true');
-        this.src = fallback;
-    };
-
-    const isValid = photoURL &&
-        typeof photoURL === 'string' &&
-        photoURL.trim() !== '' &&
-        photoURL !== 'null' &&
-        photoURL !== 'undefined';
-
-    imgEl.src = isValid ? photoURL : fallback;
+function setSafeImage(img, url, name) {
+    if (!img) return;
+    img.dataset.fb = '';
+    img.dataset.name = name || 'U';
+    img.src = avatarOf(url, name);
 }
 
-// ============================================================
-// 🔧 FIX #3 — LISTENER MANAGEMENT (Stack bo'lishni oldini olish)
-// Muammo: onSnapshot har chaqirilganda yangi listener qo'shiladi
-// Yechim: markazlashtirilgan unsubscribe boshqaruvi
-// ============================================================
-const listeners = {
-    posts: null,
-    recentChats: null,
-    myPosts: null,
-    discovery: null,
-    notifications: null,
-    unreadBadge: null,
+function toMs(ts) {
+    if (!ts) return 0;
+    if (typeof ts === 'number') return ts;
+    if (typeof ts.toMillis === 'function') return ts.toMillis();
+    if (ts.seconds) return ts.seconds * 1000;
+    if (ts instanceof Date) return ts.getTime();
+    return 0;
+}
+function formatClock(ms) {
+    if (!ms) return '';
+    const d = new Date(ms);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+function formatTimeAgo(ms) {
+    if (!ms) return 'hozirgina';
+    const s = Math.floor((Date.now() - ms) / 1000);
+    if (s < 45) return 'hozirgina';
+    const m = Math.floor(s / 60); if (m < 60) return `${Math.max(m, 1)} daqiqa oldin`;
+    const h = Math.floor(m / 60); if (h < 24) return `${h} soat oldin`;
+    const d = Math.floor(h / 24); if (d < 7) return `${d} kun oldin`;
+    return new Date(ms).toLocaleDateString('uz-UZ');
+}
+function dayLabel(ms) {
+    const d = new Date(ms), t = new Date();
+    const same = (a, b) => a.toDateString() === b.toDateString();
+    if (same(d, t)) return 'Bugun';
+    const y = new Date(t); y.setDate(t.getDate() - 1);
+    if (same(d, y)) return 'Kecha';
+    return d.toLocaleDateString('uz-UZ', { day: 'numeric', month: 'long', year: 'numeric' });
+}
+function calculateAge(s) {
+    if (!s) return '';
+    const t = new Date(), b = new Date(s);
+    if (isNaN(b)) return '';
+    let a = t.getFullYear() - b.getFullYear();
+    const m = t.getMonth() - b.getMonth();
+    if (m < 0 || (m === 0 && t.getDate() < b.getDate())) a--;
+    return a;
+}
+const getChatId = (a, b) => (a < b ? `${a}_${b}` : `${b}_${a}`);
+const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
-    // Listener o'rnatish — avvalgisini tozalash bilan
-    set(key, unsubFn) {
-        if (this[key]) {
-            try { this[key](); } catch(e) { /* silent */ }
-        }
-        this[key] = unsubFn;
-    },
+// Matnni xavfsiz HTML ga: #hashtag va havolalar
+function richText(str) {
+    let s = esc(str);
+    s = s.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
+    s = s.replace(/(^|[\s(])#([\p{L}\p{N}_]{2,40})/gu, '$1<a class="hashtag" data-act="tag" data-tag="$2">#$2</a>');
+    s = s.replace(/(^|[\s(])@([a-zA-Z0-9_.]{3,20})/g, '$1<a class="mention" data-act="mention" data-username="$2">@$2</a>');
+    return s.replace(/\n/g, '<br>');
+}
+const extractTags = (t) => [...new Set([...(t || '').matchAll(/(?:^|\s)#([\p{L}\p{N}_]{2,40})/gu)].map(m => m[1].toLowerCase()))].slice(0, 10);
 
-    // Barcha listenerlarni tozalash
-    clearAll() {
-        ['posts','recentChats','myPosts','discovery','notifications','unreadBadge'].forEach(k => {
-            if (this[k]) {
-                try { this[k](); } catch(e) { /* silent */ }
-                this[k] = null;
+// ---------- Rasmni siqish (Firestore 1MB limiti uchun) ----------
+function compressImage(file, maxSide = 1080, quality = 0.82, maxChars = 700000) {
+    return new Promise((res, rej) => {
+        if (!file || !file.type.startsWith('image/')) return rej(new Error('Faqat rasm fayli tanlang'));
+        const url = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => {
+            URL.revokeObjectURL(url);
+            const sc = Math.min(1, maxSide / Math.max(img.width, img.height));
+            let w = Math.max(1, Math.round(img.width * sc)), h = Math.max(1, Math.round(img.height * sc));
+            const c = document.createElement('canvas');
+            let q = quality, out = '';
+            for (let i = 0; i < 6; i++) {
+                c.width = w; c.height = h;
+                const x = c.getContext('2d');
+                x.fillStyle = '#fff'; x.fillRect(0, 0, w, h); x.drawImage(img, 0, 0, w, h);
+                out = c.toDataURL('image/jpeg', q);
+                if (out.length <= maxChars) break;
+                q = Math.max(0.5, q - 0.1); w = Math.round(w * 0.85); h = Math.round(h * 0.85);
             }
-        });
-    }
-};
-
-// ============================================================
-// GLOBAL O'ZGARUVCHILAR
-// ============================================================
-let currentUser = null;
-let currentUserData = null;
-window.selectedUserId = null;
-window.selectedUserName = null;
-window.selectedUserPhoto = null;
-let currentChatUnsubscribe = null;
-let isSendingMessage = false;
-
-// ============================================================
-// YORDAMCHI FUNKSIYALAR
-// ============================================================
-function getChatId(uid1, uid2) {
-    return uid1 < uid2 ? `${uid1}_${uid2}` : `${uid2}_${uid1}`;
-}
-
-function formatTime(timestamp) {
-    if (!timestamp) return '';
-    const date = timestamp.toDate ? timestamp.toDate() : new Date(timestamp.seconds * 1000);
-    return `${date.getHours()}:${String(date.getMinutes()).padStart(2, '0')}`;
-}
-
-function formatTimeAgo(date) {
-    if (!date) return '';
-    const seconds = Math.floor((Date.now() - date.getTime()) / 1000);
-    if (seconds < 60) return 'hozir';
-    const minutes = Math.floor(seconds / 60);
-    if (minutes < 60) return `${minutes}m avval`;
-    const hours = Math.floor(minutes / 60);
-    if (hours < 24) return `${hours}s avval`;
-    const days = Math.floor(hours / 24);
-    if (days < 7) return `${days}k avval`;
-    return date.toLocaleDateString('uz-UZ');
-}
-
-function calculateAge(birthDateString) {
-    if (!birthDateString) return '';
-    const today = new Date();
-    const birth = new Date(birthDateString);
-    let age = today.getFullYear() - birth.getFullYear();
-    const m = today.getMonth() - birth.getMonth();
-    if (m < 0 || (m === 0 && today.getDate() < birth.getDate())) age--;
-    return age;
-}
-
-// ============================================================
-// 🔧 FIX #4 — TOAST (Cheksiz toast loop oldini olish)
-// Muammo: showToast bir vaqtda ko'p marta chaqirilsa to'lib ketadi
-// Yechim: maksimal 5 ta toast, throttle
-// ============================================================
-const toastQueue = new Set();
-
-function showToast(message, type = 'info') {
-    // Bir xil xabar uchun dublikat oldini olish
-    if (toastQueue.has(message)) return;
-    toastQueue.add(message);
-
-    const container = document.getElementById('toastContainer');
-    if (!container) return;
-
-    // Maksimal 5 ta toast
-    const existing = container.querySelectorAll('.toast');
-    if (existing.length >= 5) {
-        existing[0].remove();
-    }
-
-    const icons = { success: 'fa-check-circle', error: 'fa-times-circle', info: 'fa-info-circle', warning: 'fa-exclamation-circle' };
-    const toast = document.createElement('div');
-    toast.className = `toast ${type}`;
-    toast.innerHTML = `
-        <i class="fas ${icons[type] || icons.info} toast-icon"></i>
-        <span>${message}</span>
-        <button class="toast-close" onclick="this.parentElement.remove()">×</button>`;
-
-    container.appendChild(toast);
-
-    setTimeout(() => {
-        toast.classList.add('removing');
-        setTimeout(() => { toast.remove(); toastQueue.delete(message); }, 300);
-    }, 3000);
-}
-
-// ============================================================
-// BO'LIM NAVIGATSIYASI
-// ============================================================
-window.showSection = function(sectionId) {
-    document.querySelectorAll('.content-section').forEach(s => s.classList.remove('active'));
-    const target = document.getElementById(`${sectionId}-section`);
-    if (target) target.classList.add('active');
-
-    document.querySelectorAll('.side-menu li, .m-nav-item').forEach(i => {
-        i.classList.toggle('active', i.getAttribute('data-section') === sectionId);
+            out.length <= maxChars ? res(out) : rej(new Error('Rasm juda katta'));
+        };
+        img.onerror = () => { URL.revokeObjectURL(url); rej(new Error("Rasmni o'qib bo'lmadi")); };
+        img.src = url;
     });
+}
 
-    // Maxsus yuklamalar — faqat bir marta
-    const loaders = {
-        chat:          () => loadRecentChats(),
-        notifications: () => window.loadNotifications?.(),
-        explore:       () => loadAllUsers(),
-        reels:         () => loadReels(),
-        meetings:      () => loadDiscoveryFeed(),
-        profile:       () => window.updateProfileDisplay?.(),
-        bookmarks:     () => loadBookmarks(),
-    };
-    loaders[sectionId]?.();
+// ---------- Video yuklash (Supabase 'videos' bucket) ----------
+async function uploadVideo(file, onStep) {
+    if (!file || !file.type.startsWith('video/')) throw new Error('Faqat video fayl tanlang');
+    if (file.size > 100 * 1024 * 1024) throw new Error("Video 100MB dan oshmasligi kerak");
+    const ext = (file.name.split('.').pop() || 'mp4').toLowerCase().replace(/[^a-z0-9]/g, '') || 'mp4';
+    const name = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+    onStep?.('Yuklanmoqda...', 30);
+    const { error } = await supabase.storage.from('videos').upload(name, file, { cacheControl: '3600', upsert: false, contentType: file.type });
+    if (error) throw error;
+    onStep?.('Havola olinmoqda...', 80);
+    return { url: supabase.storage.from('videos').getPublicUrl(name).data.publicUrl, path: name };
+}
+function supabasePathFromUrl(url) {
+    const m = /\/object\/public\/videos\/(.+)$/.exec(url || '');
+    return m ? decodeURIComponent(m[1]) : null;
+}
+
+// ---------- Toast ----------
+function showToast(message, type = 'info') {
+    const box = $('toastContainer');
+    if (!box) return;
+    const text = String(message);
+    if ([...box.querySelectorAll('.toast span')].some(s => s.textContent === text)) return;
+    while (box.querySelectorAll('.toast').length >= 4) box.querySelector('.toast').remove();
+    const icons = { success: 'fa-check-circle', error: 'fa-times-circle', info: 'fa-info-circle', warning: 'fa-exclamation-circle' };
+    const t = document.createElement('div');
+    t.className = `toast ${type}`;
+    t.innerHTML = `<i class="fas ${icons[type] || icons.info} toast-icon"></i><span></span><button class="toast-close" aria-label="Yopish">×</button>`;
+    t.querySelector('span').textContent = text;
+    t.querySelector('button').onclick = () => t.remove();
+    box.appendChild(t);
+    setTimeout(() => { t.classList.add('removing'); setTimeout(() => t.remove(), 300); }, 3500);
+}
+window.showToast = showToast;
+
+// ---------- Listener boshqaruvi ----------
+const L = {
+    m: new Map(),
+    set(k, fn) { try { this.m.get(k)?.(); } catch { } this.m.set(k, fn); },
+    off(k) { try { this.m.get(k)?.(); } catch { } this.m.delete(k); },
+    clear() { this.m.forEach(f => { try { f(); } catch { } }); this.m.clear(); }
 };
-
-// ============================================================
-// DRAWER (Yon menyu)
-// ============================================================
-const burgerBtn = document.getElementById('burgerBtn');
-const sideDrawerEl = document.getElementById('sideDrawer');
-const closeDrawerBtn = document.getElementById('closeDrawer');
-const drawerOverlay = document.getElementById('drawerOverlay');
-
-function openDrawer() {
-    sideDrawerEl?.classList.add('open');
-    drawerOverlay?.classList.add('visible');
-    burgerBtn?.setAttribute('aria-expanded', 'true');
+// Indeks yo'q bo'lsa (failed-precondition) orderBy'siz zaxira so'rov ishlatiladi
+function listen(key, q, fallbackQ, cb) {
+    const start = (qq, isFb) => onSnapshot(qq, s => cb(s.docs, null), err => {
+        console.warn(`[${key}] listener xatosi:`, err.code || err.message);
+        if (!isFb && fallbackQ) L.set(key, start(fallbackQ, true));
+        else cb([], err);
+    });
+    L.set(key, start(q, false));
 }
 
-function closeDrawer() {
-    sideDrawerEl?.classList.remove('open');
-    drawerOverlay?.classList.remove('visible');
-    burgerBtn?.setAttribute('aria-expanded', 'false');
+// ---------- Global holat ----------
+let me = null, meData = null;
+let following = new Set();
+const userCache = new Map();
+async function getUser(uid, force = false) {
+    if (!uid) return null;
+    const c = userCache.get(uid);
+    if (c && !force && Date.now() - c.t < 60000) return c.data;
+    try {
+        const s = await getDoc(doc(db, 'users', uid));
+        const data = s.exists() ? { id: uid, ...s.data() } : null;
+        userCache.set(uid, { data, t: Date.now() });
+        return data;
+    } catch { return c?.data || null; }
 }
+const isOnline = (u) => !!u && Date.now() - toMs(u.lastSeen) < ONLINE_MS;
+const myName = () => meData?.displayName || me?.displayName || 'Foydalanuvchi';
+const myPhoto = () => meData?.photoURL || me?.photoURL || '';
 
+// ---------- Delegatsiya (inline onclick o'rniga xavfsiz data-act) ----------
+const ACT = {};
+document.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-act]');
+    if (!el) return;
+    const fn = ACT[el.dataset.act];
+    if (fn) { e.preventDefault?.(); fn(el, e); }
+});
+
+// ============================================================
+// NAVIGATSIYA
+// ============================================================
+let currentSection = 'home';
+const sectionLoaders = {
+    chat: () => renderInbox(),
+    notifications: () => loadNotifications(),
+    explore: () => loadExplore(),
+    reels: () => window.loadReels(),
+    meetings: () => loadCommunity(),
+    profile: () => renderProfileSection(),
+    bookmarks: () => loadBookmarks(),
+};
+window.showSection = function (id) {
+    if (!$(`${id}-section`)) id = 'home';
+    if (currentSection === 'reels' && id !== 'reels') document.querySelectorAll('#reels-grid video').forEach(v => v.pause());
+    currentSection = id;
+    document.body.dataset.section = id;
+    document.querySelectorAll('.content-section').forEach(s => s.classList.toggle('active', s.id === `${id}-section`));
+    document.querySelectorAll('.side-menu li, .m-nav-item').forEach(i => {
+        if (i.dataset.section) i.classList.toggle('active', i.dataset.section === id);
+    });
+    if (location.hash !== `#${id}`) history.replaceState(null, '', `#${id}`);
+    window.scrollTo(0, 0);
+    if (me) sectionLoaders[id]?.();
+};
+document.querySelectorAll('.side-menu li[data-section], .m-nav-item[data-section]').forEach(item => {
+    item.addEventListener('click', () => { window.showSection(item.dataset.section); closeDrawer(); });
+    item.addEventListener('keydown', (e) => { if (e.key === 'Enter') item.click(); });
+});
+
+// Drawer
+const sideDrawerEl = $('sideDrawer'), drawerOverlay = $('drawerOverlay'), burgerBtn = $('burgerBtn');
+function openDrawer() { sideDrawerEl?.classList.add('open'); drawerOverlay?.classList.add('visible'); burgerBtn?.setAttribute('aria-expanded', 'true'); }
+function closeDrawer() { sideDrawerEl?.classList.remove('open'); drawerOverlay?.classList.remove('visible'); burgerBtn?.setAttribute('aria-expanded', 'false'); }
 window.closeDrawer = closeDrawer;
 burgerBtn?.addEventListener('click', openDrawer);
-closeDrawerBtn?.addEventListener('click', closeDrawer);
+$('closeDrawer')?.addEventListener('click', closeDrawer);
+$('navUserMenu')?.addEventListener('click', openDrawer);
 drawerOverlay?.addEventListener('click', closeDrawer);
 
-// Navigatsiya
-document.querySelectorAll('.side-menu li[data-section], .m-nav-item[data-section]').forEach(item => {
-    item.addEventListener('click', () => {
-        const section = item.getAttribute('data-section');
-        if (section) { window.showSection(section); closeDrawer(); }
-    });
-});
-
-// ============================================================
-// THEME TOGGLE
-// ============================================================
-const themeToggle = document.getElementById('themeToggle');
-
+// Tema (standart: yorqin — eski Facebook uslubi)
 function applyTheme(theme) {
-    const isLight = theme === 'light';
-    document.documentElement.setAttribute('data-theme', theme);
-    document.body.classList.toggle('dark-mode', !isLight);
-    document.body.classList.toggle('light-mode', isLight);
-    const icon = document.getElementById('themeIcon');
-    const label = document.getElementById('themeLabel');
-    if (icon) icon.className = isLight ? 'fas fa-sun' : 'fas fa-moon';
-    if (label) label.textContent = isLight ? 'Rejim: Yorqin' : 'Rejim: Qora';
+    const light = theme !== 'dark';
+    document.documentElement.setAttribute('data-theme', light ? 'light' : 'dark');
+    document.body.classList.toggle('dark-mode', !light);
+    document.body.classList.toggle('light-mode', light);
+    const icon = $('themeIcon'), label = $('themeLabel');
+    if (icon) icon.className = light ? 'fas fa-sun' : 'fas fa-moon';
+    if (label) label.textContent = light ? 'Rejim: Yorqin' : 'Rejim: Qora';
 }
-
-themeToggle?.addEventListener('click', () => {
-    const newTheme = document.body.classList.contains('light-mode') ? 'dark' : 'light';
-    applyTheme(newTheme);
-    localStorage.setItem('rivion_theme', newTheme);
+$('themeToggle')?.addEventListener('click', () => {
+    const next = document.body.classList.contains('light-mode') ? 'dark' : 'light';
+    applyTheme(next);
+    try { localStorage.setItem('rivion_theme', next); } catch { }
 });
+applyTheme((() => { try { return localStorage.getItem('rivion_theme'); } catch { return null; } })() || 'light');
 
-applyTheme(localStorage.getItem('rivion_theme') || 'dark');
-
-// ============================================================
-// GLOBAL SEARCH (⌘K)
-// ============================================================
-const globalSearchInput = document.getElementById('globalSearchInput');
-
-// 🔧 FIX: debounce — har keystroke'da query o'rniga 400ms kutish
-let searchDebounceTimer = null;
-globalSearchInput?.addEventListener('input', (e) => {
-    clearTimeout(searchDebounceTimer);
-    const val = e.target.value.trim();
-    if (val.length < 2) return;
-    searchDebounceTimer = setTimeout(() => {
-        window.showSection('explore');
-        const exploreSearch = document.getElementById('exploreSearch');
-        if (exploreSearch) { exploreSearch.value = val; searchExplore(val); }
-    }, 400);
-});
-
+// Global qidiruv
+$('globalSearchInput')?.addEventListener('input', debounce((e) => {
+    const v = e.target.value.trim();
+    if (v.length < 2) return;
+    window.showSection('explore');
+    const ex = $('exploreSearch');
+    if (ex) { ex.value = v; window.searchExplore(v); }
+}, 400));
 document.addEventListener('keydown', (e) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
-        e.preventDefault();
-        globalSearchInput?.focus();
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('globalSearchInput')?.focus(); }
+    if (e.key === 'Escape') {
+        document.querySelector('.lightbox')?.remove();
+        closeAllModals();
     }
 });
-
-// ============================================================
-// AUTH
-// ============================================================
-onAuthStateChanged(auth, async (user) => {
-    if (user?.uid) {
-        // 🔧 FIX: Avvalgi listenerlarni tozalamasdan qayta o'rnatmaslik
-        if (currentUser?.uid === user.uid) return;
-
-        currentUser = user;
-
-        try {
-            const userRef = doc(db, 'users', user.uid);
-            const userSnap = await getDoc(userRef);
-
-            if (userSnap.exists()) {
-                const userData = userSnap.data();
-                currentUserData = userData;
-
-                const finalPhoto = userData.photoURL || getFallbackAvatar(userData.displayName);
-                const finalName = userData.displayName || user.displayName || 'Foydalanuvchi';
-
-                updateAllAvatars(finalPhoto, finalName);
-                updateAllNames(finalName, userData.username);
-                renderProfileSection(userData, user);
-                setupUnreadBadge();
-                loadRecentChats();
-                loadAllUsers();
-
-                // Drawer
-                setSafeImage(document.getElementById('drawerAvatar'), finalPhoto, finalName);
-                const dn = document.getElementById('drawerName');
-                const dh = document.getElementById('drawerHandle');
-                if (dn) dn.textContent = finalName;
-                if (dh) dh.textContent = userData.username ? `@${userData.username}` : '@username';
-
-            } else {
-                // Yangi foydalanuvchi
-                await setDoc(userRef, {
-                    uid: user.uid,
-                    displayName: user.displayName || 'Yangi Foydalanuvchi',
-                    photoURL: user.photoURL || '',
-                    email: user.email,
-                    createdAt: serverTimestamp(),
-                    username: '', age: '', city: '', study: '', bio: '',
-                    goals: '', interests: '', travel: '', gender: 'male',
-                    followers: [], following: []
-                });
-                window.showSection('profile');
-                window.openMyProfileModal?.();
-            }
-        } catch (error) {
-            console.error('Profil yuklashda xato:', error);
-        }
-    } else {
-        currentUser = null;
-        listeners.clearAll();
-        const path = window.location.pathname;
-        if (path.includes('main.html') || path === '/') {
-            window.location.href = 'index.html';
-        }
-    }
-});
-
-function updateAllAvatars(photoURL, name) {
-    ['userAvatar', 'drawerAvatar', 'inputAvatar', 'user-profile-img',
-     'storyMyAvatar', 'mobileProfileAvatar'].forEach(id => {
-        const el = document.getElementById(id);
-        if (el) setSafeImage(el, photoURL, name);
-    });
+function closeAllModals() {
+    window.closeVideoViewer?.(); window.closeAddReelModal?.(); window.closeMyProfileModal?.();
+    window.closeProfileModal?.(); window.closeInfo?.(); window.closeInterests?.(); window.closeAddStory?.();
+    window.closeStoryViewer?.(); window.closeDiscoveryModal?.(); window.closeQuickCreate?.();
+    window.closePostModal?.(); window.closeReelComments?.(); closeDrawer();
+    ['connection-modal', 'create-group-modal', 'create-event-modal'].forEach(id => { const m = $(id); if (m) m.style.display = 'none'; });
 }
+// Overlay (fon) bosilganda yopish — tozalash funksiyalari bilan
+document.addEventListener('mousedown', (e) => {
+    const t = e.target;
+    if (!t.classList?.contains('modal-overlay')) return;
+    if (t.id === 'video-viewer-modal') window.closeVideoViewer();
+    else if (t.id === 'story-viewer-modal') window.closeStoryViewer();
+    else if (t.id === 'add-reel-modal') window.closeAddReelModal();
+    else t.style.display = 'none';
+    document.body.style.overflow = '';
+});
 
-function updateAllNames(name, username) {
-    const el = document.getElementById('userNameDisplay');
-    if (el) el.textContent = name || 'Foydalanuvchi';
+// ============================================================
+// AUTH + PRESENCE
+// ============================================================
+let presenceTimer = null;
+function touchPresence() {
+    if (!me || document.hidden) return;
+    updateDoc(doc(db, 'users', me.uid), { lastSeen: serverTimestamp() }).catch(() => { });
 }
-
-function renderProfileSection(userData, user) {
-    const set = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
-
-    const genderIcon =
-        userData.gender === 'male'   ? '♂' :
-        userData.gender === 'female' ? '♀' : '';
-
-    const nameEl = document.getElementById('user-profile-name');
-    if (nameEl) nameEl.textContent = `${userData.displayName || user.displayName || 'Foydalanuvchi'} ${genderIcon}`;
-
-    set('user-profile-handle',   userData.username ? `@${userData.username}` : '@username');
-    set('user-profile-bio',      userData.bio      || 'Hali bio kiritilmagan...');
-    set('user-display-age',      userData.age      ? `${userData.age} yosh` : '-- yosh');
-    set('user-display-city',     userData.city     || 'Shahar');
-    set('user-display-study',    userData.study    || "Ish/O'qish");
-    set('user-display-goals',    userData.goals    || "Katta maqsadlar sari yo'lda...");
-    set('user-display-interests',userData.interests|| 'Coding, Design, Art');
-    set('user-display-travel',   userData.travel   || 'Yangi ufqlarni zabt etishni yoqtiradi');
-
-    // Chips
-    if (userData.age)   document.getElementById('profileAgeChip')?.style.setProperty('display', 'inline-flex');
-    if (userData.city)  document.getElementById('profileCityChip')?.style.setProperty('display', 'inline-flex');
-    if (userData.study) document.getElementById('profileStudyChip')?.style.setProperty('display', 'inline-flex');
-
-    // Badges
-    if (userData.isVerified) document.getElementById('verifiedBadge')?.style.setProperty('display', 'inline-flex');
-    if (userData.isPremium)  document.getElementById('premiumBadge')?.style.setProperty('display', 'inline-flex');
-
-    // Stats
-    set('followers-count', userData.followers?.length || 0);
-    set('following-count', userData.following?.length || 0);
-
-    // Post count
-    getDocs(query(collection(db, 'posts'), where('uid', '==', user.uid))).then(snap => {
-        const c1 = document.getElementById('profilePostCount');
-        const c2 = document.getElementById('post-count');
-        if (c1) { const s = c1.querySelector('strong'); if (s) s.textContent = snap.size; }
-        if (c2) c2.textContent = snap.size;
-    });
-
-    loadMyPosts(user.uid);
-
-    // Cover agar saqlangan bo'lsa
-    if (userData.coverURL) {
-        const cover = document.getElementById('profileCover');
-        if (cover) cover.style.backgroundImage = `url(${userData.coverURL})`;
-    }
+function startPresence() {
+    stopPresence();
+    touchPresence();
+    presenceTimer = setInterval(touchPresence, 60000);
 }
+function stopPresence() { clearInterval(presenceTimer); presenceTimer = null; }
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { touchPresence(); markChatRead(); } });
 
-// ============================================================
-// 🔧 FIX #5 — UNREAD BADGE (Dublikat listener bo'lmaslik)
-// ============================================================
-function setupUnreadBadge() {
-    if (!currentUser) return;
-
-    const q = query(
-        collection(db, 'notifications'),
-        where('toUid', '==', currentUser.uid),
-        where('isRead', '==', false)
-    );
-
-    listeners.set('unreadBadge', onSnapshot(q, snap => {
-        const count = snap.size;
-        const show = count > 0;
-        const dot      = document.getElementById('navNotifDot');
-        const mobDot   = document.getElementById('notification-badge');
-        const sideBadge = document.getElementById('sidebarNotifBadge');
-
-        if (dot)       dot.style.display       = show ? 'block' : 'none';
-        if (mobDot)    mobDot.style.display     = show ? 'block' : 'none';
-        if (sideBadge) {
-            sideBadge.textContent    = show ? count : '';
-            sideBadge.style.display  = show ? 'inline-flex' : 'none';
-        }
-    }));
-}
-
-// Chiqish
-document.getElementById('logoutBtnDrawer')?.addEventListener('click', () => {
-    if (!confirm("Chiqmoqchimisiz?")) return;
-    listeners.clearAll();
-    signOut(auth).then(() => { window.location.href = 'index.html'; }).catch(console.error);
-});
-
-// ============================================================
-// POST COMPOSER
-// ============================================================
-const postText  = document.getElementById('postText');
-const postBtn   = document.getElementById('postBtn');
-const imageInput = document.getElementById('imageInput');
-
-postText?.addEventListener('input', function() {
-    this.style.height = 'auto';
-    this.style.height = `${this.scrollHeight}px`;
-    if (postBtn) postBtn.disabled = this.value.trim().length === 0;
-});
-
-imageInput?.addEventListener('change', (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    // 🔧 FIX: FileReader loop oldini olish — faqat bir marta onload
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-        const area = document.getElementById('mediaPreviewArea');
-        const img  = document.getElementById('mediaPreviewImg');
-        if (img)  { img.src = ev.target.result; img.style.display = 'block'; }
-        if (area) area.style.display = 'block';
-    };
-    reader.onerror = () => showToast("Rasmni o'qishda xatolik!", 'error');
-    reader.readAsDataURL(file);
-});
-
-window.removePostMedia = function() {
-    const area = document.getElementById('mediaPreviewArea');
-    const img  = document.getElementById('mediaPreviewImg');
-    if (area) area.style.display = 'none';
-    if (img)  { img.src = ''; img.style.display = 'none'; }
-    if (imageInput) imageInput.value = '';
-};
-
-window.openEmojiPicker = function() {
-    const picker = document.getElementById('emojiPickerPopup');
-    if (picker) picker.style.display = picker.style.display === 'none' ? 'block' : 'none';
-};
-
-window.selectFeeling = function(feeling) {
-    const tag = document.getElementById('postFeelingTag');
-    const row = document.getElementById('postContextRow');
-    if (tag) { tag.textContent = feeling; tag.style.display = 'inline-flex'; }
-    if (row) row.style.display = 'flex';
-    const p = document.getElementById('emojiPickerPopup');
-    if (p) p.style.display = 'none';
-};
-
-window.openLocationPicker = function() {
-    const location = prompt('Joylashuvingizni kiriting:');
-    if (!location) return;
-    const tag = document.getElementById('postLocationTag');
-    const row = document.getElementById('postContextRow');
-    if (tag) { tag.textContent = `📍 ${location}`; tag.style.display = 'inline-flex'; }
-    if (row) row.style.display = 'flex';
-};
-
-window.openPollCreator  = function() { const p = document.getElementById('pollCreator'); if (p) p.style.display = p.style.display === 'none' ? 'block' : 'none'; };
-window.closePollCreator = function() { const p = document.getElementById('pollCreator'); if (p) p.style.display = 'none'; };
-
-// 🔧 FIX: Post yuborish — dublikat click oldini olish
-let isPosting = false;
-
-postBtn?.addEventListener('click', async () => {
-    if (isPosting) return;
-    const text = postText?.value.trim();
-    if (!text || !currentUser) return;
-
-    isPosting = true;
-    postBtn.disabled = true;
-    postBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
-
-    try {
-        const userDoc = await getDoc(doc(db, 'users', currentUser.uid));
-        const ud = userDoc.exists() ? userDoc.data() : {};
-        const finalPhoto = ud.photoURL || getFallbackAvatar(currentUser.displayName);
-        const finalName  = ud.displayName || currentUser.displayName || 'Foydalanuvchi';
-
-        const previewImg = document.getElementById('mediaPreviewImg');
-        const imageData  = (previewImg?.src && previewImg.style.display !== 'none') ? previewImg.src : null;
-        const privacy    = document.getElementById('postPrivacy')?.value || 'public';
-
-        await addDoc(collection(db, 'posts'), {
-            authorName:  finalName,
-            authorPhoto: finalPhoto,
-            uid:         currentUser.uid,
-            content:     text,
-            mediaURL:    imageData,
-            privacy,
-            likes:       [],
-            commentsCount: 0,
-            createdAt:   serverTimestamp()
-        });
-
-        postText.value = '';
-        postText.style.height = 'auto';
-        window.removePostMedia();
-        ['postContextRow','postLocationTag','postFeelingTag'].forEach(id => {
-            const el = document.getElementById(id);
-            if (el) el.style.display = 'none';
-        });
-        showToast('Post muvaffaqiyatli ulashildi! 🎉', 'success');
-
-    } catch (error) {
-        console.error('Post yuborishda xato:', error);
-        showToast('Xatolik yuz berdi!', 'error');
-    } finally {
-        isPosting = false;
-        postBtn.disabled = false;
-        postBtn.innerHTML = '<i class="fas fa-paper-plane"></i><span>Ulashish</span>';
-    }
-});
-
-// ============================================================
-// FEED TABS
-// ============================================================
 let currentFeed = 'forYou';
+onAuthStateChanged(auth, async (user) => {
+    if (!user) {
+        me = null; meData = null; L.clear(); stopPresence();
+        if (/main\.html$|\/$/.test(location.pathname) || location.pathname.endsWith('main')) location.href = 'index.html';
+        return;
+    }
+    if (me?.uid === user.uid) return;
+    me = user;
+    try {
+        const ref = doc(db, 'users', user.uid);
+        let snap = await getDoc(ref), isNew = false;
+        if (!snap.exists()) {
+            isNew = true;
+            await setDoc(ref, {
+                uid: user.uid,
+                displayName: user.displayName || user.email?.split('@')[0] || 'Yangi foydalanuvchi',
+                photoURL: user.photoURL || '', email: user.email || '',
+                createdAt: serverTimestamp(), lastSeen: serverTimestamp(),
+                username: '', age: '', city: '', study: '', bio: '', goals: '', interests: '', travel: '',
+                gender: 'male', followers: [], following: []
+            });
+            snap = await getDoc(ref);
+        }
+        meData = { id: user.uid, ...snap.data() };
+        following = new Set(meData.following || []);
+        applyMyUI();
 
-document.querySelectorAll('.feed-tab[data-feed]').forEach(tab => {
-    tab.addEventListener('click', () => {
-        document.querySelectorAll('.feed-tab[data-feed]').forEach(t => t.classList.remove('active'));
-        tab.classList.add('active');
-        currentFeed = tab.getAttribute('data-feed');
+        // O'z hujjatimizni real-time kuzatish (obunalar, rasm va h.k. doim yangi)
+        let lastFollowKey = [...following].sort().join(',');
+        L.set('self', onSnapshot(ref, (s) => {
+            if (!s.exists()) return;
+            meData = { id: user.uid, ...s.data() };
+            userCache.set(user.uid, { data: meData, t: Date.now() });
+            following = new Set(meData.following || []);
+            applyMyUI();
+            syncFollowButtons();
+            const key = [...following].sort().join(',');
+            if (key !== lastFollowKey) { lastFollowKey = key; if (currentFeed === 'following') loadPosts('following'); loadWidgets(); }
+            if (currentSection === 'profile') renderProfileSection();
+        }));
+
+        startPresence();
+        setupBadges();
+        listenChats();
+        listenBookmarks();
         loadPosts(currentFeed);
-    });
+        loadStories();
+        loadTrending();
+        loadWidgets();
+        const hash = location.hash.replace('#', '');
+        window.showSection($(`${hash}-section`) ? hash : 'home');
+        const qs = new URLSearchParams(location.search);
+        if (qs.get('u')) window.viewUserProfile(qs.get('u'));
+        if (isNew) { window.showSection('profile'); window.openMyProfileModal(); }
+    } catch (err) {
+        console.error('Profil yuklashda xato:', err);
+        showToast("Profilni yuklab bo'lmadi. Internetni tekshiring.", 'error');
+    }
 });
 
-// ============================================================
-// 🔧 FIX #6 — POSTLARNI YUKLASH (Listener stack muammosi)
-// Muammo: har tab bosishda yangi onSnapshot qo'shiladi
-// Yechim: listeners.set orqali avvalgisini o'chirish
-// ============================================================
-function loadPosts(feedType = 'forYou') {
-    const postsList = document.getElementById('postsList');
-    if (!postsList) return;
-
-    postsList.innerHTML = `<div class="empty-state"><div class="loading-spinner"></div></div>`;
-
-    const q = query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(30));
-
-    listeners.set('posts', onSnapshot(q, (snapshot) => {
-        if (snapshot.empty) {
-            postsList.innerHTML = `<div class="empty-state"><div class="empty-icon"><i class="fas fa-wind"></i></div><p>Hali postlar yo'q</p></div>`;
-            return;
-        }
-        postsList.innerHTML = '';
-        snapshot.forEach(postDoc => {
-            postsList.appendChild(createPostCard(postDoc.data(), postDoc.id));
-        });
-    }, (error) => {
-        console.error('Posts listener xatosi:', error);
-        postsList.innerHTML = `<div class="empty-state"><div class="empty-icon"><i class="fas fa-exclamation-circle"></i></div><p>Yuklab bo'lmadi</p></div>`;
-    }));
-}
-
-function createPostCard(data, postId) {
-    const authorId      = data.uid || data.authorId;
-    const time          = data.createdAt ? formatTimeAgo(data.createdAt.toDate()) : 'Hozirgina';
-    const isLiked       = data.likes?.includes(currentUser?.uid);
-    const likesCount    = data.likes?.length || 0;
-    const commentsCount = data.commentsCount || 0;
-    const isMyPost      = currentUser && authorId === currentUser.uid;
-    const authorName    = data.authorName || 'Foydalanuvchi';
-    const authorPhoto   = data.authorPhoto || getFallbackAvatar(authorName);
-
-    const card = document.createElement('div');
-    card.className = 'post-card';
-    card.dataset.postId = postId;
-
-    card.innerHTML = `
-        <div class="post-header">
-            <div class="post-author-info">
-                <img src="${authorPhoto}" data-name="${authorName}" class="post-avatar" onclick="viewUserProfile('${authorId}')" alt="Avatar">
-                <div class="post-meta">
-                    <span class="post-author-name" onclick="viewUserProfile('${authorId}')">${authorName}</span>
-                    <span class="post-time">${time}</span>
-                </div>
-            </div>
-            
-            <div class="post-header-actions">
-                ${!isMyPost ? `<button class="btn-follow" onclick="followUser('${authorId}')">Obuna</button>` : ''}
-                ${isMyPost  ? `
-                <button class="btn-icon-only text-muted" onclick="deletePost('${postId}')" title="O'chirish">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="action-icon"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
-                </button>` : ''}
-            </div>
-        </div>
-
-        <div class="post-body">
-            <p class="post-text">${escapeHTML(data.content || '')}</p>
-            ${data.mediaURL ? `<img src="${data.mediaURL}" data-name="Post" class="post-media" onclick="openImageLightbox(this.src)" alt="Post media">` : ''}
-        </div>
-
-        <div class="post-actions">
-            <button class="btn-action ${isLiked ? 'liked' : ''}" onclick="toggleLike('${postId}',${isLiked},'${authorId}')" id="like-btn-${postId}">
-                <svg viewBox="0 0 24 24" fill="${isLiked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="action-icon">
-                    <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path>
-                </svg>
-                <span id="likes-count-${postId}">${likesCount}</span>
-            </button>
-            
-            <button class="btn-action" onclick="toggleCommentBox('${postId}')">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="action-icon">
-                    <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path>
-                </svg>
-                <span id="comments-count-${postId}">${commentsCount}</span>
-            </button>
-            
-            <button class="btn-action btn-bookmark" onclick="bookmarkPost('${postId}')" id="bookmark-btn-${postId}">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="action-icon">
-                    <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
-                </svg>
-            </button>
-        </div>
-
-        <div id="comment-box-${postId}" class="post-comment-section" style="display:none;">
-            <div id="comments-display-${postId}" class="comments-list"></div>
-            <div class="comment-input-wrapper">
-                <input type="text" id="comment-input-${postId}" class="comment-input" placeholder="Fikr yozing...">
-                <button class="btn-send-comment" onclick="sendComment('${postId}','${authorId}')">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="action-icon">
-                        <line x1="22" y1="2" x2="11" y2="13"></line>
-                        <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
-                    </svg>
-                </button>
-            </div>
-        </div>`;
-
-    return card;
-}
-
-// XSS oldini olish
-function escapeHTML(str) {
-    return String(str)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#039;');
-}
-
-// Lightbox
-window.openImageLightbox = function(src) {
-    const overlay = document.createElement('div');
-    overlay.style.cssText = `
-        position:fixed;inset:0;background:rgba(0,0,0,0.92);z-index:9999;
-        display:flex;align-items:center;justify-content:center;cursor:zoom-out;`;
-    overlay.innerHTML = `<img src="${src}" style="max-width:90vw;max-height:90vh;border-radius:12px;object-fit:contain;">`;
-    overlay.onclick = () => overlay.remove();
-    document.body.appendChild(overlay);
-};
-
-// ============================================================
-// LIKE
-// ============================================================
-// 🔧 FIX: like spam oldini olish — cooldown
-const likeThrottle = new Set();
-
-window.toggleLike = async (postId, currentlyLiked, authorId) => {
-    if (!currentUser) return showToast('Avval tizimga kiring!', 'error');
-    if (likeThrottle.has(postId)) return;
-
-    likeThrottle.add(postId);
-    setTimeout(() => likeThrottle.delete(postId), 1000);
-
-    const postRef = doc(db, 'posts', postId);
-    try {
-        if (currentlyLiked) {
-            await updateDoc(postRef, { likes: arrayRemove(currentUser.uid) });
-        } else {
-            await updateDoc(postRef, { likes: arrayUnion(currentUser.uid) });
-            if (authorId && authorId !== 'undefined' && authorId !== currentUser.uid) {
-                await window.sendNotification(authorId, 'like', '');
-            }
-        }
-    } catch (err) {
-        console.error('Like xatosi:', err);
-    }
-};
-
-// ============================================================
-// COMMENTS
-// ============================================================
-// 🔧 FIX: comment listener — har ochilganda yangi listener o'rnatmaslik
-const commentListeners = {};
-
-window.toggleCommentBox = (postId) => {
-    const box = document.getElementById(`comment-box-${postId}`);
-    if (!box) return;
-    const isOpen = box.style.display !== 'none';
-    box.style.display = isOpen ? 'none' : 'block';
-    if (!isOpen && !commentListeners[postId]) {
-        loadComments(postId);
-    }
-};
-
-window.loadComments = function loadComments(postId) {
-    // Avvalgi listener bor bo'lsa yangi o'rnatma
-    if (commentListeners[postId]) return;
-
-    const display = document.getElementById(`comments-display-${postId}`);
-    if (!display) return;
-
-    const q = query(collection(db, 'posts', postId, 'comments'), orderBy('createdAt', 'asc'));
-    commentListeners[postId] = onSnapshot(q, (snapshot) => {
-        display.innerHTML = '';
-        snapshot.forEach(docSnap => {
-            const c = docSnap.data();
-            const img = c.userPhoto || getFallbackAvatar(c.userName);
-            const div = document.createElement('div');
-            div.style.cssText = 'display:flex;gap:8px;margin-bottom:8px;align-items:flex-start;';
-            div.innerHTML = `
-                <img src="${img}" data-name="${c.userName || 'U'}"
-                    style="width:28px;height:28px;border-radius:50%;object-fit:cover;flex-shrink:0;">
-                <div style="background:var(--bg-hover);padding:6px 14px;border-radius:16px;font-size:0.85rem;max-width:85%;">
-                    <b style="color:var(--accent);display:block;font-size:0.75rem;margin-bottom:2px;">${escapeHTML(c.userName || 'User')}</b>
-                    <span>${escapeHTML(c.text || '')}</span>
-                </div>`;
-            display.appendChild(div);
-        });
-        display.scrollTop = display.scrollHeight;
+function applyMyUI() {
+    const name = myName(), photo = myPhoto();
+    ['userAvatar', 'drawerAvatar', 'inputAvatar', 'storyMyAvatar', 'mobileProfileAvatar', 'user-profile-img'].forEach(id => {
+        const el = $(id);
+        if (el && el.dataset.src !== photo) { setSafeImage(el, photo, name); el.dataset.src = photo; }
     });
-};
-
-window.sendComment = async (postId, authorId) => {
-    const input = document.getElementById(`comment-input-${postId}`);
-    if (!input) return;
-    const text = input.value.trim();
-    if (!text || !currentUser) return;
-    input.value = '';
-
-    try {
-        const userDoc = await getDoc(doc(db, 'users', currentUser.uid));
-        const finalPhoto = userDoc.exists() ? (userDoc.data().photoURL || '') : '';
-
-        await addDoc(collection(db, 'posts', postId, 'comments'), {
-            text,
-            uid: currentUser.uid,
-            userName:  currentUser.displayName || 'Foydalanuvchi',
-            userPhoto: finalPhoto,
-            createdAt: serverTimestamp()
-        });
-        await updateDoc(doc(db, 'posts', postId), { commentsCount: increment(1) });
-
-        if (authorId && authorId !== 'undefined' && authorId !== currentUser.uid) {
-            await window.sendNotification(authorId, 'comment', text);
-        }
-    } catch (e) {
-        console.error('Izoh yuborishda xato:', e);
-    }
-};
-
-// ============================================================
-// POST O'CHIRISH / BOOKMARK
-// ============================================================
-window.deletePost = async (postId) => {
-    if (!confirm("Bu postni o'chirishni xohlaysizmi?")) return;
-    try {
-        await deleteDoc(doc(db, 'posts', postId));
-        showToast("Post o'chirildi", 'success');
-    } catch (e) { console.error(e); }
-};
-
-window.bookmarkPost = async (postId) => {
-    if (!currentUser) return showToast('Avval tizimga kiring!', 'error');
-    try {
-        const postSnap = await getDoc(doc(db, 'posts', postId));
-        if (!postSnap.exists()) return;
-        await setDoc(doc(db, 'users', currentUser.uid, 'bookmarks', postId), {
-            ...postSnap.data(),
-            savedAt: serverTimestamp()
-        });
-        const btn = document.getElementById(`bookmark-btn-${postId}`);
-        if (btn) btn.innerHTML = '<i class="fas fa-bookmark" style="color:var(--accent);"></i>';
-        showToast('Saqlandi! 🔖', 'success');
-    } catch (e) { console.error(e); }
-};
+    const set = (id, v) => { const el = $(id); if (el) el.textContent = v; };
+    set('userNameDisplay', name.split(' ')[0]);
+    set('drawerName', name);
+    set('drawerHandle', meData?.username ? `@${meData.username}` : '@username');
+}
 
 // ============================================================
 // BILDIRISHNOMALAR
 // ============================================================
-window.sendNotification = async function(targetUserId, type, postText = '') {
-    if (!targetUserId || targetUserId === 'undefined' || targetUserId === currentUser?.uid) return;
+// like/follow/interest uchun deterministik ID — takroriy bildirishnoma yaratilmaydi
+async function sendNotification(toUid, type, text = '', extra = {}) {
+    if (!me || !toUid || toUid === 'undefined' || toUid === me.uid) return;
+    const payload = {
+        toUid, fromUid: me.uid, fromName: myName(), fromPhoto: myPhoto(),
+        type, postText: String(text || '').slice(0, 120), postId: extra.postId || null,
+        isRead: false, createdAt: serverTimestamp()
+    };
     try {
-        await addDoc(collection(db, 'notifications'), {
-            toUid:     targetUserId,
-            fromUid:   currentUser.uid,
-            fromName:  currentUser.displayName || 'Foydalanuvchi',
-            fromPhoto: currentUser.photoURL    || '',
-            type, postText,
-            isRead:    false,
-            createdAt: serverTimestamp()
-        });
-    } catch (e) { console.error('Bildirishnoma xatosi:', e); }
-};
+        if (['like', 'follow', 'interest'].includes(type)) {
+            await setDoc(doc(db, 'notifications', `${type}_${me.uid}_${extra.postId || toUid}`), payload);
+        } else await addDoc(collection(db, 'notifications'), payload);
+    } catch (e) { /* dublikat yoki ruxsat yo'q — jim */ }
+}
+window.sendNotification = sendNotification;
 
-window.loadNotifications = function() {
-    if (!currentUser) return;
-    const notifList = document.getElementById('notifications-list');
-    if (!notifList) return;
-
-    const q = query(
-        collection(db, 'notifications'),
-        where('toUid', '==', currentUser.uid),
-        orderBy('createdAt', 'desc'),
-        limit(30)
-    );
-
-    listeners.set('notifications', onSnapshot(q, (snapshot) => {
-        notifList.innerHTML = '';
-        if (snapshot.empty) {
-            notifList.innerHTML = `<div class="empty-state"><div class="empty-icon"><i class="fas fa-bell-slash"></i></div><p>Yangi bildirishnomalar yo'q</p></div>`;
-            return;
-        }
-        snapshot.forEach(docSnap => {
-            const n = docSnap.data();
-            const typeMap = { like: 'postingizga like bosdi', comment: 'izoh qoldirdi', follow: 'sizga obuna bo\'ldi', interest: 'qiziqish bildirdi' };
-            const typeText = typeMap[n.type] || 'bildirishnoma';
-            const img = n.fromPhoto || getFallbackAvatar(n.fromName);
-
-            const item = document.createElement('div');
-            item.className = `notif-item ${!n.isRead ? 'unread' : ''}`;
-            item.innerHTML = `
-                <div class="notif-avatar">
-                    <img src="${img}" data-name="${n.fromName || 'U'}"
-                         style="width:42px;height:42px;border-radius:50%;object-fit:cover;">
-                </div>
-                <div class="notif-text">
-                    <strong>${escapeHTML(n.fromName || 'Kimdir')}</strong> ${typeText}
-                    ${n.postText ? `<br><small>"${escapeHTML(n.postText.substring(0, 60))}"</small>` : ''}
-                </div>
-                <span class="notif-time">${n.createdAt ? formatTimeAgo(n.createdAt.toDate()) : 'hozir'}</span>`;
-            notifList.appendChild(item);
-        });
-    }));
-
-    // O'qilmagan — batch update
-    markNotifsRead();
-};
-
-async function markNotifsRead() {
-    if (!currentUser) return;
-    try {
-        const snap = await getDocs(query(
-            collection(db, 'notifications'),
-            where('toUid', '==', currentUser.uid),
-            where('isRead', '==', false)
-        ));
-        if (snap.empty) return;
-        const batch = writeBatch(db);
-        snap.forEach(d => batch.update(d.ref, { isRead: true }));
-        await batch.commit();
-    } catch (e) { console.error(e); }
+async function notifyMentions(text, postId) {
+    const names = [...new Set([...(text || '').matchAll(/(?:^|\s)@([a-zA-Z0-9_.]{3,20})/g)].map(m => m[1].toLowerCase()))].slice(0, 3);
+    for (const n of names) {
+        try {
+            const s = await getDocs(query(collection(db, 'users'), where('username', '==', n), limit(1)));
+            if (!s.empty) sendNotification(s.docs[0].id, 'mention', text, { postId });
+        } catch { }
+    }
 }
 
-window.markAllNotifRead = async () => {
-    await markNotifsRead();
-    showToast("Barchasi o'qildi deb belgilandi", 'success');
+function setupBadges() {
+    const q = query(collection(db, 'notifications'), where('toUid', '==', me.uid), where('isRead', '==', false));
+    L.set('unreadBadge', onSnapshot(q, snap => {
+        const n = snap.size, show = n > 0;
+        const dot = $('navNotifDot'), side = $('sidebarNotifBadge');
+        if (dot) { dot.style.display = show ? 'block' : 'none'; dot.textContent = show ? (n > 9 ? '9+' : n) : ''; }
+        if (side) { side.textContent = show ? n : ''; side.style.display = show ? 'inline-block' : 'none'; }
+        if (show && currentSection === 'notifications') markNotifsRead();
+    }, () => { }));
+}
+
+let notifFilter = 'all';
+const NOTIF_TEXT = {
+    like: 'postingizni yoqtirdi', comment: 'postingizga izoh qoldirdi', follow: 'sizga obuna bo\'ldi',
+    interest: 'sizga qiziqish bildirdi', mention: 'sizni eslatib o\'tdi', story: 'story ga javob berdi'
+};
+const NOTIF_GROUP = { all: null, likes: ['like'], comments: ['comment'], follows: ['follow', 'interest'], mentions: ['mention'] };
+let notifDocs = [];
+function loadNotifications() {
+    if (!me) return;
+    const col = collection(db, 'notifications');
+    listen('notifications',
+        query(col, where('toUid', '==', me.uid), orderBy('createdAt', 'desc'), limit(50)),
+        query(col, where('toUid', '==', me.uid), limit(50)),
+        (docs) => {
+            notifDocs = docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => toMs(b.createdAt) - toMs(a.createdAt));
+            renderNotifications();
+        });
+    markNotifsRead();
+}
+function renderNotifications() {
+    const list = $('notifications-list');
+    if (!list) return;
+    const types = NOTIF_GROUP[notifFilter];
+    const items = notifDocs.filter(n => !types || types.includes(n.type));
+    if (!items.length) {
+        list.innerHTML = `<div class="empty-state"><div class="empty-icon"><i class="fas fa-bell-slash"></i></div><p>Bildirishnomalar yo'q</p></div>`;
+        return;
+    }
+    list.innerHTML = items.map(n => `
+        <div class="notif-item ${n.isRead ? '' : 'unread'}" data-act="notif" data-uid="${esc(n.fromUid)}" data-post="${esc(n.postId || '')}">
+            <div class="notif-avatar"><img src="${esc(avatarOf(n.fromPhoto, n.fromName))}" data-name="${esc(n.fromName)}" alt=""></div>
+            <div class="notif-text"><strong>${esc(n.fromName || 'Kimdir')}</strong> ${NOTIF_TEXT[n.type] || 'bildirishnoma'}
+                ${n.postText ? `<br><small>"${esc(n.postText.slice(0, 80))}"</small>` : ''}</div>
+            <span class="notif-time">${formatTimeAgo(toMs(n.createdAt))}</span>
+        </div>`).join('');
+}
+ACT.notif = (el) => { el.dataset.post ? window.openPostModal(el.dataset.post) : window.viewUserProfile(el.dataset.uid); };
+document.querySelectorAll('.notif-tab').forEach(tab => tab.addEventListener('click', () => {
+    document.querySelectorAll('.notif-tab').forEach(t => t.classList.remove('active'));
+    tab.classList.add('active');
+    notifFilter = tab.dataset.notif || 'all';
+    renderNotifications();
+}));
+async function markNotifsRead() {
+    if (!me) return;
+    try {
+        const snap = await getDocs(query(collection(db, 'notifications'), where('toUid', '==', me.uid), where('isRead', '==', false)));
+        if (snap.empty) return;
+        const batch = writeBatch(db);
+        snap.docs.slice(0, 450).forEach(d => batch.update(d.ref, { isRead: true }));
+        await batch.commit();
+    } catch (e) { console.warn('markNotifsRead', e.code || e.message); }
+}
+window.markAllNotifRead = async () => { await markNotifsRead(); showToast("Barchasi o'qildi deb belgilandi", 'success'); };
+
+// ============================================================
+// POST YARATISH
+// ============================================================
+const postText = $('postText'), postBtn = $('postBtn'), imageInput = $('imageInput');
+let pendingMedia = null;   // {kind:'image', dataURL} | {kind:'video', file, objUrl}
+let postFeeling = '', postLocation = '';
+let isPosting = false;
+
+function pollOptions() { return ['pollOpt1', 'pollOpt2', 'pollOpt3'].map(id => ($(id)?.value || '').trim()).filter(Boolean); }
+function refreshPostBtn() {
+    if (!postBtn) return;
+    const has = (postText?.value.trim().length > 0) || pendingMedia || pollOptions().length >= 2;
+    postBtn.disabled = !has || isPosting;
+}
+postText?.addEventListener('input', function () {
+    this.style.height = 'auto'; this.style.height = `${Math.min(this.scrollHeight, 300)}px`; refreshPostBtn();
+});
+['pollOpt1', 'pollOpt2', 'pollOpt3'].forEach(id => $(id)?.addEventListener('input', refreshPostBtn));
+
+imageInput?.addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+        if (file.type.startsWith('video/')) {
+            if (file.size > 100 * 1024 * 1024) throw new Error('Video 100MB dan oshmasligi kerak');
+            clearPendingMedia(false);
+            pendingMedia = { kind: 'video', file, objUrl: URL.createObjectURL(file) };
+        } else {
+            const dataURL = await compressImage(file, 1080, 0.82);
+            clearPendingMedia(false);
+            pendingMedia = { kind: 'image', dataURL };
+        }
+        showMediaPreview();
+    } catch (err) { showToast(err.message, 'error'); imageInput.value = ''; }
+    refreshPostBtn();
+});
+function showMediaPreview() {
+    const area = $('mediaPreviewArea'), img = $('mediaPreviewImg');
+    let vid = $('mediaPreviewVid');
+    if (!vid && area) { vid = document.createElement('video'); vid.id = 'mediaPreviewVid'; vid.controls = true; vid.muted = true; vid.style.display = 'none'; area.insertBefore(vid, area.firstChild); }
+    if (!pendingMedia) return;
+    if (pendingMedia.kind === 'image') { img.src = pendingMedia.dataURL; img.style.display = 'block'; if (vid) vid.style.display = 'none'; }
+    else { vid.src = pendingMedia.objUrl; vid.style.display = 'block'; img.style.display = 'none'; }
+    area.style.display = 'block';
+}
+function clearPendingMedia(resetInput = true) {
+    if (pendingMedia?.objUrl) URL.revokeObjectURL(pendingMedia.objUrl);
+    pendingMedia = null;
+    const area = $('mediaPreviewArea'), img = $('mediaPreviewImg'), vid = $('mediaPreviewVid');
+    if (img) { img.src = ''; img.style.display = 'none'; }
+    if (vid) { vid.removeAttribute('src'); vid.style.display = 'none'; }
+    if (area) area.style.display = 'none';
+    if (resetInput && imageInput) imageInput.value = '';
+}
+window.removePostMedia = () => { clearPendingMedia(); refreshPostBtn(); };
+
+function renderContextTags() {
+    const row = $('postContextRow'), f = $('postFeelingTag'), l = $('postLocationTag');
+    if (f) { f.textContent = postFeeling ? `${postFeeling} ✕` : ''; f.style.display = postFeeling ? 'inline-block' : 'none'; f.dataset.act = 'clearFeeling'; }
+    if (l) { l.textContent = postLocation ? `📍 ${postLocation} ✕` : ''; l.style.display = postLocation ? 'inline-block' : 'none'; l.dataset.act = 'clearLocation'; }
+    if (row) row.style.display = (postFeeling || postLocation) ? 'flex' : 'none';
+}
+ACT.clearFeeling = () => { postFeeling = ''; renderContextTags(); };
+ACT.clearLocation = () => { postLocation = ''; renderContextTags(); };
+window.openEmojiPicker = () => { const p = $('emojiPickerPopup'); if (p) p.style.display = p.style.display === 'none' ? 'block' : 'none'; };
+window.selectFeeling = (f) => { postFeeling = f; renderContextTags(); const p = $('emojiPickerPopup'); if (p) p.style.display = 'none'; };
+window.openLocationPicker = () => {
+    const v = prompt('Joylashuvingizni kiriting:', postLocation);
+    if (v === null) return;
+    postLocation = v.trim().slice(0, 60); renderContextTags();
+};
+window.openPollCreator = () => { const p = $('pollCreator'); if (p) p.style.display = p.style.display === 'none' ? 'block' : 'none'; };
+window.closePollCreator = () => {
+    const p = $('pollCreator'); if (p) p.style.display = 'none';
+    ['pollOpt1', 'pollOpt2', 'pollOpt3'].forEach(id => { if ($(id)) $(id).value = ''; }); refreshPostBtn();
 };
 
-document.querySelectorAll('.notif-tab').forEach(tab => {
-    tab.addEventListener('click', () => {
-        document.querySelectorAll('.notif-tab').forEach(t => t.classList.remove('active'));
-        tab.classList.add('active');
-    });
+postBtn?.addEventListener('click', async () => {
+    if (isPosting || !me) return;
+    const text = postText.value.trim();
+    const opts = pollOptions();
+    if (!text && !pendingMedia && opts.length < 2) return;
+    if ($('pollCreator')?.style.display === 'block' && opts.length === 1) return showToast("So'rovnomada kamida 2 ta variant bo'lishi kerak", 'error');
+    isPosting = true; postBtn.disabled = true; postBtn.textContent = 'Yuborilmoqda...';
+    try {
+        let mediaURL = null, videoURL = null;
+        if (pendingMedia?.kind === 'image') mediaURL = pendingMedia.dataURL;
+        if (pendingMedia?.kind === 'video') videoURL = (await uploadVideo(pendingMedia.file)).url;
+        const data = {
+            authorName: myName(), authorPhoto: myPhoto(), uid: me.uid,
+            content: text, mediaURL, videoURL, tags: extractTags(text),
+            privacy: $('postPrivacy')?.value || 'public',
+            feeling: postFeeling || null, location: postLocation || null,
+            likes: [], commentsCount: 0, createdAt: serverTimestamp()
+        };
+        const days = parseInt($('pollDuration')?.value || '3', 10);
+        if (opts.length >= 2) { data.poll = { options: opts, endsAt: Date.now() + days * 86400000 }; data.pollVotes = {}; }
+        const ref = await addDoc(collection(db, 'posts'), data);
+        notifyMentions(text, ref.id);
+        postText.value = ''; postText.style.height = 'auto';
+        clearPendingMedia(); postFeeling = ''; postLocation = ''; renderContextTags(); window.closePollCreator();
+        showToast('Post ulashildi', 'success');
+    } catch (err) {
+        console.error('Post xatosi:', err);
+        showToast(err.message?.includes('longer than') ? 'Post hajmi juda katta' : 'Post yuborilmadi: ' + (err.message || 'xatolik'), 'error');
+    } finally {
+        isPosting = false; postBtn.textContent = 'Ulashish'; refreshPostBtn();
+    }
 });
+
+// ============================================================
+// LENTA
+// ============================================================
+document.querySelectorAll('.feed-tab[data-feed]').forEach(tab => tab.addEventListener('click', () => {
+    document.querySelectorAll('.feed-tab[data-feed]').forEach(t => t.classList.remove('active'));
+    tab.classList.add('active');
+    currentFeed = tab.dataset.feed;
+    loadPosts(currentFeed);
+}));
+
+let feedDocs = [];
+const canSee = (d) => {
+    const a = d.uid || d.authorId;
+    if (a === me?.uid) return true;
+    if (d.privacy === 'private') return false;
+    if (d.privacy === 'friends') return following.has(a);
+    return true;
+};
+function loadPosts(feedType = 'forYou') {
+    const list = $('postsList');
+    if (!list || !me) return;
+    currentFeed = feedType;
+    list.innerHTML = `<div class="empty-state"><div class="loading-spinner"></div></div>`;
+    const col = collection(db, 'posts');
+    listen('posts', query(col, orderBy('createdAt', 'desc'), limit(feedType === 'forYou' ? 40 : 100)), null, (docs, err) => {
+        if (err) { list.innerHTML = `<div class="empty-state"><div class="empty-icon"><i class="fas fa-exclamation-circle"></i></div><p>Yuklab bo'lmadi</p></div>`; return; }
+        feedDocs = docs.map(d => ({ id: d.id, ...d.data() }));
+        renderFeed();
+    });
+}
+function renderFeed() {
+    const list = $('postsList');
+    if (!list) return;
+    let items = feedDocs.filter(canSee);
+    if (currentFeed === 'following') items = items.filter(p => following.has(p.uid) || p.uid === me.uid);
+    if (currentFeed === 'trending') {
+        const week = Date.now() - 7 * 86400000;
+        items = items.filter(p => toMs(p.createdAt) > week || !p.createdAt)
+            .sort((a, b) => ((b.likes?.length || 0) + (b.commentsCount || 0) * 2) - ((a.likes?.length || 0) + (a.commentsCount || 0) * 2));
+    }
+    // Ochiq izoh qutilari va yozilayotgan matnni saqlab qolish
+    const drafts = {};
+    list.querySelectorAll('.comment-input').forEach(i => { if (i.value) drafts[i.id] = i.value; });
+    const focusId = document.activeElement?.classList?.contains('comment-input') ? document.activeElement.id : null;
+    if (!items.length) {
+        list.innerHTML = `<div class="empty-state"><div class="empty-icon"><i class="fas fa-wind"></i></div><p>${currentFeed === 'following' ? "Obuna bo'lgan odamlaringiz hali post yozmagan" : "Hali postlar yo'q"}</p></div>`;
+        return;
+    }
+    list.innerHTML = items.map(p => postHTML(p.id, p)).join('');
+    openBoxes.forEach(id => { const b = $(`comment-box-${id}`); if (b) { b.style.display = 'block'; renderComments(id); } else openBoxes.delete(id); });
+    Object.entries(drafts).forEach(([id, v]) => { if ($(id)) $(id).value = v; });
+    if (focusId && $(focusId)) $(focusId).focus();
+    hydrateAuthors(list);
+    syncBookmarkButtons();
+    syncFollowButtons();
+}
+
+// Muallif ismi/rasmi eskirgan bo'lishi mumkin — joriy profildan yangilaymiz
+async function hydrateAuthors(root) {
+    const ids = [...new Set([...root.querySelectorAll('[data-author]')].map(e => e.dataset.author))].slice(0, 30);
+    await Promise.all(ids.map(async uid => {
+        const u = await getUser(uid);
+        if (!u) return;
+        root.querySelectorAll(`[data-author="${CSS.escape(uid)}"]`).forEach(el => {
+            if (el.tagName === 'IMG') { if (u.photoURL) { el.dataset.fb = ''; el.src = avatarOf(u.photoURL, u.displayName); } }
+            else if (u.displayName) el.textContent = u.displayName;
+        });
+    }));
+}
+
+const SVG = {
+    trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m5 0V4a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v2"/></svg>'
+};
+function pollHTML(id, p) {
+    if (!p.poll?.options?.length) return '';
+    const votes = p.pollVotes || {};
+    const counts = p.poll.options.map((_, i) => Object.values(votes).filter(v => v === i).length);
+    const total = counts.reduce((a, b) => a + b, 0);
+    const mine = votes[me?.uid];
+    const ended = Date.now() > (p.poll.endsAt || 0);
+    const showRes = mine !== undefined || ended;
+    return `<div class="post-poll">${p.poll.options.map((o, i) => {
+        const pct = total ? Math.round(counts[i] * 100 / total) : 0;
+        return showRes
+            ? `<div class="poll-result ${mine === i ? 'mine' : ''}"><span class="poll-bar" style="width:${pct}%"></span><span class="poll-label">${esc(o)}</span><b>${pct}%</b></div>`
+            : `<button class="poll-vote" data-act="vote" data-id="${id}" data-i="${i}">${esc(o)}</button>`;
+    }).join('')}<small class="poll-meta">${total} ta ovoz · ${ended ? 'yakunlangan' : 'ochiq'}</small></div>`;
+}
+function postHTML(id, d) {
+    const authorId = d.uid || d.authorId || '';
+    const name = d.authorName || 'Foydalanuvchi';
+    const isLiked = d.likes?.includes(me?.uid);
+    const mine = authorId === me?.uid;
+    const lc = d.likes?.length || 0, cc = d.commentsCount || 0;
+    const privIcon = d.privacy === 'private' ? 'fa-lock' : d.privacy === 'friends' ? 'fa-user-friends' : 'fa-globe-asia';
+    const ctx = [d.feeling ? `— ${esc(d.feeling)}` : '', d.location ? `— 📍 ${esc(d.location)}` : ''].filter(Boolean).join(' ');
+    const media = safeUrl(d.mediaURL) ? `<img src="${esc(safeUrl(d.mediaURL))}" class="post-media" data-act="lightbox" data-name="Post" alt="Post rasmi" loading="lazy">` : '';
+    const video = safeUrl(d.videoURL) ? `<video src="${esc(safeUrl(d.videoURL))}" class="post-media" controls preload="metadata" playsinline></video>` : '';
+    return `
+    <article class="post-card" data-post="${id}">
+        <div class="post-header">
+            <div class="post-author-info">
+                <img src="${esc(avatarOf(d.authorPhoto, name))}" data-name="${esc(name)}" data-author="${esc(authorId)}" class="post-avatar" data-act="profile" data-uid="${esc(authorId)}" alt="">
+                <div class="post-meta">
+                    <span class="post-author-name" data-author="${esc(authorId)}" data-act="profile" data-uid="${esc(authorId)}">${esc(name)}</span>${ctx ? ` <span class="post-ctx">${ctx}</span>` : ''}
+                    <span class="post-time">${d.createdAt ? formatTimeAgo(toMs(d.createdAt)) : 'hozirgina'} · <i class="fas ${privIcon}"></i></span>
+                </div>
+            </div>
+            <div class="post-header-actions">
+                ${!mine && authorId ? `<button class="btn-follow" data-act="follow" data-uid="${esc(authorId)}">Obuna</button>` : ''}
+                ${mine ? `<button class="btn-icon-only" data-act="delPost" data-id="${id}" title="O'chirish">${SVG.trash}</button>` : ''}
+            </div>
+        </div>
+        <div class="post-body">
+            ${d.content ? `<p class="post-text">${richText(d.content)}</p>` : ''}${media}${video}${pollHTML(id, d)}
+        </div>
+        <div class="post-stats"><span id="likes-stat-${id}">${lc ? `<i class="fas fa-thumbs-up"></i> ${lc}` : ''}</span>
+            <span class="post-stat-comments" data-act="toggleComments" data-id="${id}">${cc ? `${cc} ta izoh` : ''}</span></div>
+        <div class="post-actions">
+            <button class="btn-action ${isLiked ? 'liked' : ''}" data-act="like" data-id="${id}" data-uid="${esc(authorId)}"><i class="${isLiked ? 'fas' : 'far'} fa-thumbs-up"></i> <span>Yoqdi</span></button>
+            <button class="btn-action" data-act="toggleComments" data-id="${id}"><i class="far fa-comment-alt"></i> <span>Izoh</span></button>
+            <button class="btn-action btn-bookmark" data-act="bookmark" data-id="${id}"><i class="far fa-bookmark"></i> <span>Saqlash</span></button>
+        </div>
+        <div id="comment-box-${id}" class="post-comment-section" style="display:none;">
+            <div id="comments-display-${id}" class="comments-list"></div>
+            <div class="comment-input-wrapper">
+                <img class="comment-me" src="${esc(avatarOf(myPhoto(), myName()))}" data-name="${esc(myName())}" alt="">
+                <input type="text" id="comment-input-${id}" class="comment-input" data-id="${id}" data-uid="${esc(authorId)}" placeholder="Izoh yozing..." maxlength="500" autocomplete="off">
+                <button class="btn-send-comment" data-act="sendComment" data-id="${id}" data-uid="${esc(authorId)}">Yuborish</button>
+            </div>
+        </div>
+    </article>`;
+}
+ACT.profile = (el) => window.viewUserProfile(el.dataset.uid);
+ACT.mention = async (el) => {
+    const s = await getDocs(query(collection(db, 'users'), where('username', '==', el.dataset.username.toLowerCase()), limit(1))).catch(() => null);
+    if (s && !s.empty) window.viewUserProfile(s.docs[0].id); else showToast('Foydalanuvchi topilmadi', 'info');
+};
+ACT.tag = (el) => window.searchByTag(el.dataset.tag);
+ACT.lightbox = (el) => window.openImageLightbox(el.getAttribute('src'));
+window.openImageLightbox = (src) => {
+    if (!safeUrl(src)) return;
+    const ov = document.createElement('div');
+    ov.className = 'lightbox';
+    const img = document.createElement('img'); img.src = src;
+    ov.appendChild(img); ov.onclick = () => ov.remove();
+    document.body.appendChild(ov);
+};
+
+// ---- Like (optimistik, atomik) ----
+const likeBusy = new Set();
+ACT.like = async (el) => {
+    if (!me) return showToast('Avval tizimga kiring!', 'error');
+    const id = el.dataset.id;
+    if (likeBusy.has(id)) return;
+    likeBusy.add(id);
+    const wasLiked = el.classList.contains('liked');
+    el.classList.toggle('liked', !wasLiked);
+    el.querySelector('i').className = `${wasLiked ? 'far' : 'fas'} fa-thumbs-up`;
+    try {
+        await updateDoc(doc(db, 'posts', id), { likes: wasLiked ? arrayRemove(me.uid) : arrayUnion(me.uid) });
+        if (!wasLiked) sendNotification(el.dataset.uid, 'like', '', { postId: id });
+    } catch (err) {
+        console.error('Like xatosi:', err);
+        el.classList.toggle('liked', wasLiked);
+        el.querySelector('i').className = `${wasLiked ? 'fas' : 'far'} fa-thumbs-up`;
+        showToast('Like bosilmadi', 'error');
+    } finally { setTimeout(() => likeBusy.delete(id), 400); }
+};
+
+// ---- So'rovnoma ----
+ACT.vote = async (el) => {
+    try { await updateDoc(doc(db, 'posts', el.dataset.id), { [`pollVotes.${me.uid}`]: parseInt(el.dataset.i, 10) }); }
+    catch (e) { showToast('Ovoz berilmadi', 'error'); }
+};
+
+// ---- Izohlar ----
+const commentUnsubs = {}, commentCache = {}, openBoxes = new Set();
+ACT.toggleComments = (el) => {
+    const id = el.dataset.id, box = $(`comment-box-${id}`);
+    if (!box) return;
+    const open = box.style.display === 'none';
+    box.style.display = open ? 'block' : 'none';
+    if (open) {
+        openBoxes.add(id);
+        if (!commentUnsubs[id]) {
+            const col = collection(db, 'posts', id, 'comments');
+            const handle = (snap) => { commentCache[id] = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (toMs(a.createdAt) || Date.now()) - (toMs(b.createdAt) || Date.now())); renderComments(id); };
+            commentUnsubs[id] = onSnapshot(query(col, orderBy('createdAt', 'asc')), handle, () => { commentUnsubs[id]?.(); commentUnsubs[id] = onSnapshot(col, handle); });
+        } else renderComments(id);
+        $(`comment-input-${id}`)?.focus();
+    } else {
+        openBoxes.delete(id);
+        commentUnsubs[id]?.(); delete commentUnsubs[id];
+    }
+};
+function renderComments(id) {
+    const box = $(`comments-display-${id}`);
+    if (!box) return;
+    const list = commentCache[id] || [];
+    box.innerHTML = list.length ? list.map(c => `
+        <div class="comment-row">
+            <img class="comment-avatar" src="${esc(avatarOf(c.userPhoto, c.userName))}" data-name="${esc(c.userName)}" alt="" data-act="profile" data-uid="${esc(c.uid)}">
+            <div class="comment-bubble"><a class="comment-author" data-act="profile" data-uid="${esc(c.uid)}">${esc(c.userName || 'User')}</a> <span>${richText(c.text || '')}</span>
+                <div class="comment-meta">${formatTimeAgo(toMs(c.createdAt))}${c.uid === me?.uid ? ` · <a data-act="delComment" data-id="${id}" data-cid="${c.id}">O'chirish</a>` : ''}</div></div>
+        </div>`).join('') : `<p class="comment-empty">Hali izoh yo'q. Birinchi bo'ling!</p>`;
+    box.scrollTop = box.scrollHeight;
+}
+async function sendComment(postId, authorId) {
+    const input = $(`comment-input-${postId}`);
+    const text = input?.value.trim();
+    if (!text || !me) return;
+    input.value = '';
+    try {
+        await addDoc(collection(db, 'posts', postId, 'comments'), {
+            text, uid: me.uid, userName: myName(), userPhoto: myPhoto(), createdAt: serverTimestamp()
+        });
+        await updateDoc(doc(db, 'posts', postId), { commentsCount: increment(1) });
+        sendNotification(authorId, 'comment', text, { postId });
+        notifyMentions(text, postId);
+    } catch (e) { console.error(e); input.value = text; showToast('Izoh yuborilmadi', 'error'); }
+}
+ACT.sendComment = (el) => sendComment(el.dataset.id, el.dataset.uid);
+ACT.delComment = async (el) => {
+    if (!confirm("Izohni o'chirasizmi?")) return;
+    try {
+        await deleteDoc(doc(db, 'posts', el.dataset.id, 'comments', el.dataset.cid));
+        await updateDoc(doc(db, 'posts', el.dataset.id), { commentsCount: increment(-1) });
+    } catch (e) { showToast("O'chirib bo'lmadi", 'error'); }
+};
+document.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target.classList?.contains('comment-input')) { e.preventDefault(); sendComment(e.target.dataset.id, e.target.dataset.uid); }
+});
+window.toggleCommentBox = (id) => ACT.toggleComments({ dataset: { id } });
+window.sendComment = sendComment;
+
+// ---- O'chirish ----
+async function deletePostById(id) {
+    const cs = await getDocs(collection(db, 'posts', id, 'comments')).catch(() => null);
+    if (cs && !cs.empty) { const b = writeBatch(db); cs.docs.slice(0, 450).forEach(d => b.delete(d.ref)); await b.commit().catch(() => { }); }
+    await deleteDoc(doc(db, 'posts', id));
+    commentUnsubs[id]?.(); delete commentUnsubs[id]; openBoxes.delete(id);
+}
+ACT.delPost = async (el) => {
+    if (!confirm("Bu postni o'chirishni xohlaysizmi?")) return;
+    try { await deletePostById(el.dataset.id); showToast("Post o'chirildi", 'success'); }
+    catch (e) { console.error(e); showToast("O'chirib bo'lmadi", 'error'); }
+};
+window.deletePost = (id) => ACT.delPost({ dataset: { id } });
+
+// ---- Saqlash (bookmark, yoqish/o'chirish) ----
+const myBookmarks = new Map();
+function listenBookmarks() {
+    L.set('bookmarks', onSnapshot(collection(db, 'users', me.uid, 'bookmarks'), snap => {
+        myBookmarks.clear();
+        snap.docs.forEach(d => myBookmarks.set(d.id, d.data()));
+        syncBookmarkButtons();
+        if (currentSection === 'bookmarks') loadBookmarks();
+    }, () => { }));
+}
+function syncBookmarkButtons() {
+    document.querySelectorAll('[data-act="bookmark"]').forEach(b => {
+        const on = myBookmarks.has(b.dataset.id);
+        b.classList.toggle('saved', on);
+        const i = b.querySelector('i'); if (i) i.className = `${on ? 'fas' : 'far'} fa-bookmark`;
+        const s = b.querySelector('span'); if (s) s.textContent = on ? 'Saqlangan' : 'Saqlash';
+    });
+}
+ACT.bookmark = async (el) => {
+    if (!me) return showToast('Avval tizimga kiring!', 'error');
+    const id = el.dataset.id, ref = doc(db, 'users', me.uid, 'bookmarks', id);
+    try {
+        if (myBookmarks.has(id)) { await deleteDoc(ref); showToast('Saqlanganlardan olindi', 'info'); }
+        else {
+            const s = await getDoc(doc(db, 'posts', id));
+            if (!s.exists()) return showToast('Post topilmadi', 'error');
+            await setDoc(ref, { ...s.data(), savedAt: serverTimestamp() });
+            showToast('Saqlandi', 'success');
+        }
+    } catch (e) { console.error(e); showToast('Saqlab bo\'lmadi', 'error'); }
+};
+window.bookmarkPost = (id) => ACT.bookmark({ dataset: { id } });
+
+let bookmarkFilter = 'all';
+async function loadBookmarks() {
+    const list = $('bookmarks-list');
+    if (!list || !me) return;
+    const ids = [...myBookmarks.entries()].sort((a, b) => toMs(b[1].savedAt) - toMs(a[1].savedAt)).map(e => e[0]);
+    if (!ids.length) { list.innerHTML = `<div class="empty-state"><div class="empty-icon"><i class="fas fa-bookmark"></i></div><p>Saqlanganlar hali yo'q</p><span>Postlarni saqlash uchun "Saqlash" tugmasini bosing</span></div>`; return; }
+    const posts = (await Promise.all(ids.slice(0, 50).map(async id => {
+        try { const s = await getDoc(doc(db, 'posts', id)); return s.exists() ? { id, ...s.data() } : null; } catch { return { id, ...myBookmarks.get(id) }; }
+    }))).filter(Boolean).filter(p => canSee(p))
+        .filter(p => bookmarkFilter === 'all' || (p.content || '').toLowerCase().includes(`#${bookmarkFilter}`));
+    list.innerHTML = posts.length ? posts.map(p => postHTML(p.id, p)).join('') : `<div class="empty-state"><p>Bu to'plamda post yo'q</p></div>`;
+    hydrateAuthors(list); syncBookmarkButtons(); syncFollowButtons();
+}
+$('collectionsRow')?.addEventListener('click', (e) => {
+    const chip = e.target.closest('.collection-chip');
+    if (!chip || chip.classList.contains('add-coll')) return;
+    document.querySelectorAll('.collection-chip').forEach(c => c.classList.remove('active'));
+    chip.classList.add('active'); bookmarkFilter = chip.dataset.coll || 'all'; loadBookmarks();
+});
+window.addCollection = () => {
+    const n = (prompt("To'plam nomi (hashtag bo'yicha filtrlanadi, masalan: music):") || '').trim().toLowerCase().replace(/[^\p{L}\p{N}_]/gu, '');
+    if (!n || document.querySelector(`.collection-chip[data-coll="${n}"]`)) return;
+    const chip = document.createElement('div');
+    chip.className = 'collection-chip'; chip.dataset.coll = n; chip.textContent = n[0].toUpperCase() + n.slice(1);
+    document.querySelector('.collection-chip.add-coll').before(chip);
+    showToast(`"${n}" to'plami qo'shildi — #${n} yozilgan postlar shu yerda chiqadi`, 'success');
+};
+window.manageCollections = window.addCollection;
+window.openBookmarks = () => window.showSection('bookmarks');
 
 // ============================================================
 // CHAT
 // ============================================================
-window.backToInbox = function() {
-    const cw = document.getElementById('active-chat-window');
-    const iv = document.getElementById('chat-inbox-view');
-    if (cw) { cw.style.display = 'none'; cw.classList.remove('active'); }
-    if (iv) { iv.style.display = 'flex'; iv.classList.add('active'); }
-    // Chat listenerini to'xtatish
-    if (currentChatUnsubscribe) { currentChatUnsubscribe(); currentChatUnsubscribe = null; }
+const chat = {
+    peerId: null, peerName: '', peerPhoto: '', chatId: null, limit: 60,
+    docs: [], loaded: false, meta: null, peer: null, unsubMsgs: null, unsubMeta: null, unsubPeer: null, typingTimer: null, lastTypingWrite: 0
 };
+window.selectedUserId = null;
+const chatBox = () => document.querySelector('.insta-chat-container');
+const chatOpen = () => !!chat.peerId;
+const chatVisible = () => chatOpen() && currentSection === 'chat' && !document.hidden;
 
-window.openNewChat = function() {
-    const term = prompt('Foydalanuvchi nomi:');
-    if (!term) return;
-    const input = document.getElementById('searchContact');
-    if (input) { input.value = term; input.dispatchEvent(new Event('input')); }
-};
-
-window.selectUserForChat = async function(userId, userName, userPhoto) {
-    if (!userId || userId === 'null' || userId === 'undefined') return;
-
-    // Ismni tekshirish: agar userName bo'sh bo'lsa, eski saqlangan ismni yoki 'Foydalanuvchi'ni oladi
-    const finalName = userName && userName !== 'undefined' ? userName : 'Foydalanuvchi';
-    
-    window.selectedUserId   = userId;
-    window.selectedUserName = finalName;
-    window.selectedUserPhoto = (userPhoto && userPhoto !== 'null' && userPhoto !== 'undefined')
-        ? userPhoto
-        : getFallbackAvatar(finalName);
-
-    // Interfeysni yangilash
-    const cw = document.getElementById('active-chat-window');
-    const iv = document.getElementById('chat-inbox-view');
-    if (cw) { cw.style.display = 'flex'; cw.classList.add('active'); }
-    if (iv) iv.style.display = 'none';
-
-    const nameEl = document.getElementById('main-chat-user-name');
-    const imgEl  = document.getElementById('main-chat-user-img');
-    
-    if (nameEl) nameEl.textContent = finalName; // Ismni darhol chiqarish
-    if (imgEl)  setSafeImage(imgEl, window.selectedUserPhoto, finalName);
-
-    const statusEl = document.getElementById('chatStatusText');
-    if (statusEl) statusEl.textContent = 'online';
-
-    // Firestore statusini yangilash (boyagi ishlaydigan qism)
-    try {
-        const chatId = [currentUser.uid, userId].sort().join('_');
-        const chatRef = doc(db, 'chats', chatId);
-        await updateDoc(chatRef, {
-            [`unreadCount.${currentUser.uid}`]: 0
+let recentChats = [];   // [{id, peerId, ...data}]
+function listenChats() {
+    const col = collection(db, 'chats');
+    listen('recentChats',
+        query(col, where('participants', 'array-contains', me.uid), orderBy('lastTimestamp', 'desc')),
+        query(col, where('participants', 'array-contains', me.uid)),
+        (docs) => {
+            recentChats = docs.map(d => {
+                const c = d.data();
+                return { id: d.id, ...c, peerId: (c.participants || []).find(x => x !== me.uid) };
+            }).filter(c => c.peerId && (c.lastTimestamp || c.lastMessage)).sort((a, b) => (toMs(b.lastTimestamp) || Date.now()) - (toMs(a.lastTimestamp) || Date.now()));
+            const unread = recentChats.reduce((s, c) => s + (c.unreadCount?.[me.uid] || 0), 0);
+            const badge = $('chatBadge'), dot = $('navMsgDot');
+            if (badge) { badge.textContent = unread > 99 ? '99+' : unread; badge.style.display = unread ? 'inline-block' : 'none'; }
+            if (dot) { dot.textContent = unread > 9 ? '9+' : unread; dot.style.display = unread ? 'block' : 'none'; }
+            if (currentSection === 'chat') renderRecentChats();
         });
-    } catch (error) {
-        console.error("Status update error:", error);
-    }
-
-    loadMainMessages(userId);
-};
-
-function loadMainMessages(targetUserId) {
-    // 🔧 FIX: Avvalgi chat listenerini o'chirish
-    if (currentChatUnsubscribe) { currentChatUnsubscribe(); currentChatUnsubscribe = null; }
-
-    const display = document.getElementById('main-chat-messages');
-    if (!display || !currentUser) return;
-
-    const chatId = getChatId(currentUser.uid, targetUserId);
-    const q = query(collection(db, 'chats', chatId, 'messages'), orderBy('timestamp', 'asc'));
-
-    currentChatUnsubscribe = onSnapshot(q, (snapshot) => {
-        display.innerHTML = '';
-        snapshot.forEach(docSnap => {
-            const msg = docSnap.data();
-            const isMe = msg.senderId === currentUser.uid;
-            const div = document.createElement('div');
-            div.style.cssText = `display:flex;justify-content:${isMe ? 'flex-end' : 'flex-start'};margin:4px 0;`;
-            div.innerHTML = `
-                <div style="max-width:70%;padding:10px 14px;word-break:break-word;font-size:0.88rem;
-                    border-radius:${isMe ? '18px 18px 4px 18px' : '18px 18px 18px 4px'};
-                    background:${isMe ? 'var(--grad-accent)' : 'var(--bg-hover)'};
-                    color:${isMe ? '#fff' : 'var(--text-primary)'};box-shadow:var(--shadow-sm);">
-                    <p style="margin:0;">${escapeHTML(msg.text || '')}</p>
-                    <span style="font-size:0.68rem;opacity:0.6;display:block;text-align:right;margin-top:3px;">${formatTime(msg.timestamp)}</span>
-                </div>`;
-            display.appendChild(div);
-        });
-        display.scrollTop = display.scrollHeight;
-    });
 }
 
-window.sendMainChatMessage = async function() {
-    const input = document.getElementById('mainChatInput');
-    const message = input?.value.trim();
-    if (!message || !currentUser || !window.selectedUserId || isSendingMessage) return;
+function renderInbox() { renderRecentChats(); loadOnlineFriends(); }
 
+async function renderRecentChats() {
+    const list = $('recent-chats-list');
+    if (!list) return;
+    if (!recentChats.length) { list.innerHTML = `<p class="inbox-empty">Hali suhbatlar yo'q.<br>Yuqoridagi qidiruvdan odam toping yoki <b>Yangi xabar</b> tugmasini bosing.</p>`; return; }
+    const users = await Promise.all(recentChats.map(c => getUser(c.peerId)));
+    list.innerHTML = recentChats.map((c, i) => {
+        const u = users[i];
+        const name = u?.displayName || c.usersInfo?.[c.peerId]?.name || 'Suhbatdosh';
+        const photo = u?.photoURL || c.usersInfo?.[c.peerId]?.photo || '';
+        const unread = c.unreadCount?.[me.uid] || 0;
+        const mine = c.lastSender === me.uid;
+        return `<div class="chat-item ${unread ? 'unread' : ''} ${c.peerId === chat.peerId ? 'selected' : ''}" data-act="openChat" data-uid="${esc(c.peerId)}">
+            <div class="chat-item-avatar"><img src="${esc(avatarOf(photo, name))}" data-name="${esc(name)}" alt="">${isOnline(u) ? '<span class="chat-item-online"></span>' : ''}</div>
+            <div class="chat-item-info">
+                <div class="chat-item-name">${esc(name)}<span class="chat-item-time">${c.lastTimestamp ? formatTimeAgo(toMs(c.lastTimestamp)).replace(' oldin', '') : ''}</span></div>
+                <div class="chat-item-preview">${mine ? 'Siz: ' : ''}${esc(c.lastMessage || '...')}${unread ? `<span class="chat-unread-dot">${unread}</span>` : ''}</div>
+            </div></div>`;
+    }).join('');
+}
+ACT.openChat = async (el) => {
+    const u = await getUser(el.dataset.uid);
+    window.selectUserForChat(el.dataset.uid, u?.displayName, u?.photoURL);
+};
+
+// Online do'stlar (haqiqiy lastSeen bo'yicha)
+async function loadOnlineFriends() {
+    const scroll = $('onlineFriendsScroll');
+    if (!scroll || !me) return;
+    try {
+        const s = await getDocs(query(collection(db, 'users'), limit(40)));
+        const list = s.docs.filter(d => d.id !== me.uid).map(d => ({ id: d.id, ...d.data() }))
+            .sort((a, b) => toMs(b.lastSeen) - toMs(a.lastSeen)).slice(0, 14);
+        s.docs.forEach(d => userCache.set(d.id, { data: { id: d.id, ...d.data() }, t: Date.now() }));
+        const row = $('onlineFriendsRow');
+        if (row) row.style.display = list.length ? '' : 'none';
+        scroll.innerHTML = list.map(u => `
+            <div class="online-friend-item" data-act="openChat" data-uid="${esc(u.id)}" title="${esc(u.displayName)}">
+                <div class="online-f-avatar"><img src="${esc(avatarOf(u.photoURL, u.displayName))}" data-name="${esc(u.displayName)}" alt="">${isOnline(u) ? '<span class="online-f-dot"></span>' : ''}</div>
+                <span>${esc((u.displayName || 'User').split(' ')[0])}</span></div>`).join('');
+    } catch (e) { console.warn('online friends', e.code || e.message); }
+}
+
+// ---- Chatni ochish ----
+window.selectUserForChat = async function (userId, userName, userPhoto) {
+    if (!me || !userId || userId === 'null' || userId === 'undefined') return;
+    if (userId === me.uid) return showToast("O'zingizga xabar yoza olmaysiz", 'info');
+    stopChatListeners();
+    const u = await getUser(userId);
+    chat.peerId = userId;
+    chat.peerName = u?.displayName || (userName && userName !== 'undefined' ? userName : 'Foydalanuvchi');
+    chat.peerPhoto = u?.photoURL || userPhoto || '';
+    chat.peer = u; chat.chatId = getChatId(me.uid, userId); chat.limit = 60; chat.docs = []; chat.meta = null; chat.loaded = false;
+    window.selectedUserId = userId; window.selectedUserName = chat.peerName; window.selectedUserPhoto = chat.peerPhoto;
+
+    chatBox()?.classList.add('has-chat');
+    $('main-chat-user-name').textContent = chat.peerName;
+    setSafeImage($('main-chat-user-img'), chat.peerPhoto, chat.peerName);
+    $('main-chat-messages').innerHTML = '<div class="chat-loading"><div class="loading-spinner"></div></div>';
+    updatePeerStatus();
+    closeChatEmoji();
+    renderRecentChats();
+    subscribeMessages();
+
+    const chatRef = doc(db, 'chats', chat.chatId);
+    chat.unsubMeta = onSnapshot(chatRef, s => {
+        chat.meta = s.exists() ? s.data() : null;
+        renderMessages(true);
+        updateTyping();
+        markChatRead();
+    }, () => { });
+    chat.unsubPeer = onSnapshot(doc(db, 'users', userId), s => {
+        if (s.exists()) { chat.peer = { id: userId, ...s.data() }; userCache.set(userId, { data: chat.peer, t: Date.now() }); updatePeerStatus(); }
+    }, () => { });
+    $('mainChatInput')?.focus();
+};
+function subscribeMessages() {
+    chat.unsubMsgs?.();
+    const col = collection(db, 'chats', chat.chatId, 'messages');
+    const handle = (snap) => {
+        const first = !chat.loaded;
+        chat.loaded = true;
+        chat.docs = snap.docs.map(d => ({ id: d.id, ...d.data() })).reverse()
+            .sort((a, b) => (toMs(a.timestamp) || Date.now()) - (toMs(b.timestamp) || Date.now()));
+        renderMessages(first);
+        markChatRead();
+    };
+    chat.unsubMsgs = onSnapshot(query(col, orderBy('timestamp', 'desc'), limit(chat.limit)), handle,
+        () => { chat.unsubMsgs = onSnapshot(query(col, limit(chat.limit)), handle); });
+}
+function stopChatListeners() {
+    chat.unsubMsgs?.(); chat.unsubMeta?.(); chat.unsubPeer?.();
+    chat.unsubMsgs = chat.unsubMeta = chat.unsubPeer = null;
+    clearTimeout(chat.typingTimer);
+}
+window.backToInbox = function () {
+    stopChatListeners();
+    chat.peerId = null; window.selectedUserId = null;
+    chatBox()?.classList.remove('has-chat');
+    closeChatEmoji();
+    renderRecentChats();
+};
+
+function updatePeerStatus() {
+    const st = $('chatStatusText'), badge = $('chatOnlineBadge');
+    const online = isOnline(chat.peer);
+    if (badge) badge.style.display = online ? 'block' : 'none';
+    if (!st) return;
+    const t = toMs(chat.peer?.lastSeen);
+    st.textContent = online ? 'online' : (t ? `oxirgi marta ${formatTimeAgo(t)}` : 'offline');
+    st.classList.toggle('is-online', online);
+}
+setInterval(() => { if (chatOpen()) updatePeerStatus(); }, 30000);
+
+function updateTyping() {
+    const el = $('typingIndicator');
+    if (!el) return;
+    const t = chat.meta?.typing?.[chat.peerId] || 0;
+    const typing = Date.now() - t < 4000;
+    el.style.display = typing ? 'flex' : 'none';
+    clearTimeout(chat.typingTimer);
+    if (typing) chat.typingTimer = setTimeout(updateTyping, 1500);
+    if (typing) { const box = $('main-chat-messages'); if (box && nearBottom(box)) box.scrollTop = box.scrollHeight; }
+}
+const nearBottom = (el) => el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+
+// ---- Xabarlarni chizish ----
+function renderMessages(forceBottom = false) {
+    const box = $('main-chat-messages');
+    if (!box || !chat.peerId || !chat.loaded) return;
+    const wasBottom = forceBottom || nearBottom(box);
+    const prevH = box.scrollHeight, prevTop = box.scrollTop;
+    const peerRead = chat.meta?.lastRead?.[chat.peerId] || 0;
+    let html = '', lastDay = '', lastSender = null;
+    if (chat.docs.length >= chat.limit) html += `<button class="chat-load-more" data-act="olderMsgs">Oldingi xabarlarni yuklash</button>`;
+    if (!chat.docs.length) html += `<div class="chat-start-note">Suhbatni boshlang — ${esc(chat.peerName)} ga salom yozing 👋</div>`;
+    chat.docs.forEach((m, idx) => {
+        const ms = toMs(m.timestamp) || Date.now();
+        const day = dayLabel(ms);
+        if (day !== lastDay) { html += `<div class="chat-day"><span>${day}</span></div>`; lastDay = day; lastSender = null; }
+        const isMe = m.senderId === me.uid;
+        const grouped = lastSender === m.senderId;
+        lastSender = m.senderId;
+        const pending = m.timestamp === null || m.timestamp === undefined;
+        const seen = isMe && !pending && peerRead >= ms;
+        let body;
+        if (m.deleted) body = `<p class="msg-deleted"><i class="fas fa-ban"></i> Xabar o'chirildi</p>`;
+        else {
+            const img = m.type === 'image' && safeUrl(m.imageURL) ? `<img class="msg-image" src="${esc(safeUrl(m.imageURL))}" data-act="lightbox" alt="Rasm">` : '';
+            body = `${img}${m.text ? `<p>${richText(m.text)}</p>` : ''}`;
+        }
+        const tick = isMe && !m.deleted ? `<span class="msg-tick ${seen ? 'seen' : ''}" title="${seen ? "Ko'rildi" : pending ? 'Yuborilmoqda' : 'Yuborildi'}"><i class="fas ${pending ? 'fa-clock' : seen ? 'fa-check-double' : 'fa-check'}"></i></span>` : '';
+        html += `<div class="msg-row ${isMe ? 'me' : 'them'} ${grouped ? 'grouped' : ''}">
+            ${!isMe && !grouped ? `<img class="msg-avatar" src="${esc(avatarOf(chat.peerPhoto, chat.peerName))}" data-name="${esc(chat.peerName)}" alt="">` : (!isMe ? '<span class="msg-avatar-gap"></span>' : '')}
+            <div class="msg-bubble">${body}<span class="msg-time">${formatClock(ms)}${tick}</span>
+                ${isMe && !m.deleted && !pending ? `<button class="msg-del" data-act="delMsg" data-id="${m.id}" title="O'chirish"><i class="fas fa-trash-alt"></i></button>` : ''}
+            </div></div>`;
+    });
+    box.innerHTML = html;
+    if (wasBottom) box.scrollTop = box.scrollHeight;
+    else box.scrollTop = prevTop + (box.scrollHeight - prevH);
+}
+ACT.olderMsgs = () => { chat.limit += 60; const b = $('main-chat-messages'); const h = b.scrollHeight; subscribeMessages(); setTimeout(() => { b.scrollTop = b.scrollHeight - h; }, 400); };
+ACT.delMsg = async (el) => {
+    if (!confirm("Xabarni hamma uchun o'chirasizmi?")) return;
+    try { await updateDoc(doc(db, 'chats', chat.chatId, 'messages', el.dataset.id), { deleted: true, text: '', imageURL: null }); }
+    catch (e) { showToast("O'chirib bo'lmadi", 'error'); }
+};
+
+// ---- O'qildi belgisi ----
+let readTimer = null;
+function markChatRead() {
+    if (!chatVisible()) return;
+    clearTimeout(readTimer);
+    readTimer = setTimeout(async () => {
+        const c = recentChats.find(x => x.peerId === chat.peerId);
+        const unread = c?.unreadCount?.[me.uid] || 0;
+        const lastPeerMsg = [...chat.docs].reverse().find(m => m.senderId === chat.peerId);
+        const myRead = chat.meta?.lastRead?.[me.uid] || 0;
+        const needs = unread > 0 || (lastPeerMsg && toMs(lastPeerMsg.timestamp) > myRead);
+        if (!needs || !chat.meta) return;
+        try { await setDoc(doc(db, 'chats', chat.chatId), { lastRead: { [me.uid]: Date.now() }, unreadCount: { [me.uid]: 0 } }, { merge: true }); }
+        catch (e) { console.warn('markChatRead', e.code); }
+    }, 350);
+}
+
+// ---- Yuborish ----
+let isSendingMessage = false;
+async function sendChatPayload({ text = '', imageURL = null }) {
+    if (!me || !chat.peerId) return false;
+    const preview = imageURL ? (text ? `📷 ${text}` : '📷 Rasm') : text;
+    const chatRef = doc(db, 'chats', chat.chatId);
+    await setDoc(chatRef, {
+        participants: [me.uid, chat.peerId],
+        lastMessage: preview.slice(0, 120), lastTimestamp: serverTimestamp(), lastSender: me.uid,
+        unreadCount: { [chat.peerId]: increment(1), [me.uid]: 0 },
+        typing: { [me.uid]: 0 },
+        usersInfo: {
+            [me.uid]: { name: myName(), photo: myPhoto().startsWith('data:') ? '' : myPhoto() },
+            [chat.peerId]: { name: chat.peerName, photo: chat.peerPhoto.startsWith('data:') ? '' : chat.peerPhoto }
+        }
+    }, { merge: true });
+    await addDoc(collection(db, 'chats', chat.chatId, 'messages'), {
+        text, senderId: me.uid, type: imageURL ? 'image' : 'text', imageURL, timestamp: serverTimestamp()
+    });
+    return true;
+}
+window.sendMainChatMessage = async function () {
+    const input = $('mainChatInput');
+    const text = input?.value.trim();
+    if (!text || !chatOpen() || isSendingMessage) return;
     isSendingMessage = true;
     input.value = '';
-
-    try {
-        const chatId = getChatId(currentUser.uid, window.selectedUserId);
-        const myName   = currentUser.displayName || 'Foydalanuvchi';
-        const peerName = window.selectedUserName || 'Suhbatdosh';
-
-        await addDoc(collection(db, 'chats', chatId, 'messages'), {
-            text:      message,
-            senderId:  currentUser.uid,
-            timestamp: serverTimestamp()
-        });
-        await setDoc(doc(db, 'chats', chatId), {
-            participants:  [currentUser.uid, window.selectedUserId],
-            lastMessage:   message,
-            lastTimestamp: serverTimestamp(),
-            unreadCount:   { [window.selectedUserId]: increment(1) },
-            usersInfo: {
-                [currentUser.uid]:        { name: myName,   photo: currentUser.photoURL || '' },
-                [window.selectedUserId]:  { name: peerName, photo: window.selectedUserPhoto || '' }
-            }
-        }, { merge: true });
-
-    } catch (error) {
-        console.error('Xabar yuborishda xato:', error);
-        if (input) input.value = message;
-        showToast('Xabar yuborilmadi', 'error');
-    } finally {
-        isSendingMessage = false;
-    }
+    try { await sendChatPayload({ text }); }
+    catch (err) { console.error('Xabar xatosi:', err); input.value = text; showToast('Xabar yuborilmadi', 'error'); }
+    finally { isSendingMessage = false; input.focus(); }
 };
-
-document.getElementById('mainChatInput')?.addEventListener('keydown', (e) => {
+$('mainChatInput')?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); window.sendMainChatMessage(); }
 });
-
-// ============================================================
-// 🔧 FIX #7 — loadRecentChats (Listener stack)
-// ============================================================
-function loadRecentChats() {
-    if (!currentUser) return;
-    const list = document.getElementById('recent-chats-list');
-    if (!list) return;
-
-    const q = query(
-        collection(db, 'chats'),
-        where('participants', 'array-contains', currentUser.uid),
-        orderBy('lastTimestamp', 'desc')
-    );
-
-    listeners.set('recentChats', onSnapshot(q, (snapshot) => {
-        list.innerHTML = '';
-        if (snapshot.empty) {
-            list.innerHTML = `<p style="text-align:center;color:var(--text-muted);padding:24px;font-size:0.85rem;">Hali suhbatlar yo'q</p>`;
-            return;
-        }
-        snapshot.forEach(docSnap => {
-            const chat = docSnap.data();
-            const otherUid = chat.participants?.find(id => id !== currentUser.uid);
-            if (!otherUid) return;
-            const info    = chat.usersInfo?.[otherUid];
-            const uName   = info?.name  || 'Suhbatdosh';
-            const uPhoto  = info?.photo || getFallbackAvatar(uName);
-            const unread  = chat.unreadCount?.[currentUser.uid] || 0;
-
-            const item = document.createElement('div');
-            item.className = `chat-item ${unread > 0 ? 'unread' : ''}`;
-            item.innerHTML = `
-                <div class="chat-item-avatar">
-                    <img src="${uPhoto}" data-name="${uName}"
-                         style="width:46px;height:46px;border-radius:50%;object-fit:cover;">
-                    <span class="chat-item-online"></span>
-                </div>
-                <div class="chat-item-info">
-                    <div class="chat-item-name">${escapeHTML(uName)}
-                        ${unread > 0 ? `<span class="chat-unread-dot">${unread}</span>` : ''}
-                    </div>
-                    <div class="chat-item-preview">${escapeHTML(chat.lastMessage || '...')}</div>
-                </div>`;
-            item.onclick = () => window.selectUserForChat(otherUid, uName, uPhoto);
-            list.appendChild(item);
-        });
-    }));
-
-    loadOnlineFriends();
-}
-
-// 🔧 FIX: loadOnlineFriends — bir marta ishga tushadi
-let onlineFriendsLoaded = false;
-function loadOnlineFriends() {
-    if (!currentUser || onlineFriendsLoaded) return;
-    onlineFriendsLoaded = true;
-
-    const scroll = document.getElementById('onlineFriendsScroll');
-    if (!scroll) return;
-
-    getDocs(query(collection(db, 'users'), limit(12))).then(snap => {
-        scroll.innerHTML = '';
-        snap.forEach(docSnap => {
-            if (docSnap.id === currentUser.uid) return;
-            const u = docSnap.data();
-            const div = document.createElement('div');
-            div.className = 'online-friend-item';
-            div.innerHTML = `
-                <div class="online-f-avatar">
-                    <img src="${u.photoURL || getFallbackAvatar(u.displayName)}" data-name="${u.displayName || 'User'}"
-                         style="width:44px;height:44px;border-radius:50%;object-fit:cover;">
-                    <span class="online-f-dot"></span>
-                </div>
-                <span>${(u.displayName || 'User').split(' ')[0]}</span>`;
-            div.onclick = () => window.selectUserForChat(docSnap.id, u.displayName, u.photoURL);
-            scroll.appendChild(div);
-        });
-    }).catch(console.error);
-}
-
-// Chat search — debounce
-let chatSearchTimer = null;
-document.getElementById('searchContact')?.addEventListener('input', (e) => {
-    clearTimeout(chatSearchTimer);
-    const term = e.target.value.trim();
-    const contactsList = document.getElementById('contactsList');
-    const recentList   = document.getElementById('recent-chats-list');
-
-    if (!term) {
-        if (contactsList) { contactsList.innerHTML = ''; contactsList.style.display = 'none'; }
-        if (recentList) recentList.style.display = 'block';
-        return;
-    }
-
-    chatSearchTimer = setTimeout(async () => {
-        if (recentList) recentList.style.display = 'none';
-        if (contactsList) contactsList.style.display = 'block';
-
-        try {
-            const snap = await getDocs(query(collection(db, 'users'),
-                where('displayName', '>=', term),
-                where('displayName', '<=', term + '\uf8ff'),
-                limit(15)));
-
-            if (!contactsList) return;
-            contactsList.innerHTML = '';
-            snap.forEach(docSnap => {
-                if (docSnap.id === currentUser?.uid) return;
-                const u = docSnap.data();
-                const item = document.createElement('div');
-                item.className = 'chat-item';
-                item.innerHTML = `
-                    <div class="chat-item-avatar">
-                        <img src="${u.photoURL || getFallbackAvatar(u.displayName)}" data-name="${u.displayName}"
-                             style="width:46px;height:46px;border-radius:50%;object-fit:cover;">
-                    </div>
-                    <div class="chat-item-info">
-                        <div class="chat-item-name">${escapeHTML(u.displayName || 'User')}</div>
-                        <div class="chat-item-preview">${escapeHTML(u.bio || 'Suhbatni boshlash...')}</div>
-                    </div>`;
-                item.onclick = () => {
-                    e.target.value = '';
-                    if (contactsList) contactsList.style.display = 'none';
-                    if (recentList) recentList.style.display = 'block';
-                    window.selectUserForChat(docSnap.id, u.displayName, u.photoURL);
-                };
-                contactsList.appendChild(item);
-            });
-        } catch (err) { console.error(err); }
-    }, 400);
+$('mainChatInput')?.addEventListener('input', () => {
+    if (!chatOpen() || Date.now() - chat.lastTypingWrite < 2500) return;
+    chat.lastTypingWrite = Date.now();
+    setDoc(doc(db, 'chats', chat.chatId), { participants: [me.uid, chat.peerId], typing: { [me.uid]: Date.now() } }, { merge: true }).catch(() => { });
 });
+
+// ---- Rasm yuborish (fayl / kamera) ----
+function ensureChatImageInput() {
+    let inp = $('chatImageInput');
+    if (!inp) {
+        inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*'; inp.id = 'chatImageInput'; inp.hidden = true;
+        document.body.appendChild(inp);
+        inp.addEventListener('change', async () => {
+            const f = inp.files[0]; inp.value = '';
+            if (!f || !chatOpen()) return;
+            try {
+                showToast('Rasm yuborilmoqda...', 'info');
+                const data = await compressImage(f, 900, 0.78, 600000);
+                await sendChatPayload({ text: $('mainChatInput').value.trim(), imageURL: data });
+                $('mainChatInput').value = '';
+            } catch (e) { showToast(e.message || 'Rasm yuborilmadi', 'error'); }
+        });
+    }
+    return inp;
+}
+window.openChatAttach = () => { if (!chatOpen()) return; const i = ensureChatImageInput(); i.removeAttribute('capture'); i.click(); };
+window.openChatCamera = () => { if (!chatOpen()) return; const i = ensureChatImageInput(); i.setAttribute('capture', 'environment'); i.click(); };
+
+// ---- Emoji panel ----
+const EMOJIS = '😀 😃 😄 😁 😆 😅 😂 🤣 😊 😇 🙂 😉 😍 🥰 😘 😋 😎 🤩 🥳 😏 😌 😴 🤔 🤗 😮 😢 😭 😡 🥺 😱 🙄 😬 👍 👎 👏 🙌 🙏 💪 🤝 👋 ✌️ 🤞 👌 ❤️ 🧡 💛 💚 💙 💜 🖤 💔 🔥 ✨ 🎉 🎁 ⭐ 💯 ✅ ❌ 🚀 ☕ 🍕 🎵 📷 🇺🇿'.split(' ');
+function closeChatEmoji() { $('chatEmojiPanel')?.remove(); }
+window.toggleChatEmoji = () => {
+    if ($('chatEmojiPanel')) return closeChatEmoji();
+    const wrap = document.querySelector('.chat-input-container .input-wrapper');
+    if (!wrap) return;
+    const p = document.createElement('div');
+    p.id = 'chatEmojiPanel'; p.className = 'chat-emoji-panel';
+    p.innerHTML = EMOJIS.map(e => `<span data-act="chatEmoji" data-e="${e}">${e}</span>`).join('');
+    wrap.appendChild(p);
+};
+ACT.chatEmoji = (el) => {
+    const i = $('mainChatInput'), s = i.selectionStart ?? i.value.length, e = i.selectionEnd ?? s;
+    i.value = i.value.slice(0, s) + el.dataset.e + i.value.slice(e);
+    i.focus(); i.selectionStart = i.selectionEnd = s + el.dataset.e.length;
+};
+document.addEventListener('click', (e) => { if (!e.target.closest('#chatEmojiPanel, .emoji-btn')) closeChatEmoji(); });
+
+window.openChatInfo = () => chatOpen() && window.viewUserProfile(chat.peerId);
+window.startVoiceCall = () => showToast("Qo'ng'iroqlar hali qo'shilmagan (WebRTC + TURN server kerak)", 'info');
+window.startVideoCall = window.startVoiceCall;
+
+// ---- Qidiruv va yangi chat ----
+async function searchUsers(term) {
+    const t = term.trim(); if (!t) return [];
+    const cap = t.replace(/(^|\s)(\S)/g, (_, a, b) => a + b.toUpperCase());
+    const variants = [...new Set([t, cap, t.toLowerCase()])];
+    const col = collection(db, 'users');
+    const qs = variants.map(v => query(col, where('displayName', '>=', v), where('displayName', '<=', v + '\uf8ff'), limit(10)));
+    qs.push(query(col, where('username', '>=', t.toLowerCase().replace(/^@/, '')), where('username', '<=', t.toLowerCase().replace(/^@/, '') + '\uf8ff'), limit(10)));
+    const res = await Promise.all(qs.map(q => getDocs(q).catch(() => ({ docs: [] }))));
+    const seen = new Map();
+    res.forEach(r => r.docs.forEach(d => { if (d.id !== me?.uid && !seen.has(d.id)) { seen.set(d.id, { id: d.id, ...d.data() }); userCache.set(d.id, { data: { id: d.id, ...d.data() }, t: Date.now() }); } }));
+    return [...seen.values()];
+}
+function contactRow(u) {
+    return `<div class="chat-item" data-act="openChat" data-uid="${esc(u.id)}">
+        <div class="chat-item-avatar"><img src="${esc(avatarOf(u.photoURL, u.displayName))}" data-name="${esc(u.displayName)}" alt="">${isOnline(u) ? '<span class="chat-item-online"></span>' : ''}</div>
+        <div class="chat-item-info"><div class="chat-item-name">${esc(u.displayName || 'User')}</div>
+        <div class="chat-item-preview">${u.username ? '@' + esc(u.username) : esc(u.bio || 'Suhbatni boshlash...')}</div></div></div>`;
+}
+const searchContact = $('searchContact');
+searchContact?.addEventListener('input', debounce(async () => {
+    const term = searchContact.value.trim();
+    const contacts = $('contactsList'), recent = $('recent-chats-list'), label = document.querySelector('.inbox-section-label');
+    if (!term) { contacts.style.display = 'none'; recent.style.display = ''; if (label) label.textContent = "So'nggi suhbatlar"; return; }
+    recent.style.display = 'none'; contacts.style.display = 'block'; if (label) label.textContent = 'Qidiruv natijalari';
+    contacts.innerHTML = '<div class="chat-loading"><div class="loading-spinner"></div></div>';
+    const users = await searchUsers(term);
+    contacts.innerHTML = users.length ? users.map(contactRow).join('') : `<p class="inbox-empty">"${esc(term)}" bo'yicha hech kim topilmadi</p>`;
+}, 350));
+$('contactsList')?.addEventListener('click', () => {
+    if (searchContact) { searchContact.value = ''; searchContact.dispatchEvent(new Event('input')); }
+});
+window.openNewChat = async () => {
+    window.showSection('chat'); window.backToInbox();
+    const contacts = $('contactsList'), recent = $('recent-chats-list'), label = document.querySelector('.inbox-section-label');
+    recent.style.display = 'none'; contacts.style.display = 'block'; if (label) label.textContent = 'Yangi xabar — odamni tanlang';
+    searchContact?.focus();
+    const ids = [...following].slice(0, 20);
+    const users = (await Promise.all(ids.map(i => getUser(i)))).filter(Boolean);
+    contacts.innerHTML = users.length ? users.map(contactRow).join('') : `<p class="inbox-empty">Qidiruvga ism yoki @username yozing</p>`;
+};
+
+// ============================================================
+// FOLLOW
+// ============================================================
+const followBusy = new Set();
+async function followUser(target) {
+    if (!me) return showToast('Avval tizimga kiring!', 'error');
+    if (!target || target === 'undefined') return;
+    if (target === me.uid) return showToast("O'zingizga obuna bo'la olmaysiz", 'info');
+    if (followBusy.has(target)) return;
+    followBusy.add(target);
+    const was = following.has(target);
+    try {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'users', me.uid), { following: was ? arrayRemove(target) : arrayUnion(target) });
+        batch.update(doc(db, 'users', target), { followers: was ? arrayRemove(me.uid) : arrayUnion(me.uid) });
+        await batch.commit();
+        was ? following.delete(target) : following.add(target);
+        userCache.delete(target);
+        syncFollowButtons();
+        if (!was) { sendNotification(target, 'follow'); showToast("Obuna bo'ldingiz", 'success'); }
+        else showToast('Obunadan chiqildi', 'info');
+        if (currentFeed === 'following') renderFeed();
+    } catch (err) { console.error('Follow xatosi:', err); showToast("Obuna amalga oshmadi", 'error'); }
+    finally { setTimeout(() => followBusy.delete(target), 800); }
+}
+window.followUser = followUser;
+ACT.follow = (el) => followUser(el.dataset.uid);
+function syncFollowButtons() {
+    document.querySelectorAll('[data-act="follow"]').forEach(b => {
+        const f = following.has(b.dataset.uid);
+        b.classList.toggle('following', f);
+        if (b.classList.contains('btn-follow') || b.classList.contains('mini-follow')) b.textContent = f ? 'Obuna ✓' : 'Obuna';
+        else if (b.id === 'p-modal-follow-btn') b.innerHTML = f ? '<i class="fas fa-user-check"></i> Obunasiz' : '<i class="fas fa-user-plus"></i> Obuna bo\'lish';
+        else if (b.classList.contains('reel-follow-btn')) b.textContent = f ? 'Obuna ✓' : 'Obuna';
+        else b.textContent = f ? 'Obunasiz' : 'Obuna';
+    });
+}
 
 // ============================================================
 // EXPLORE
 // ============================================================
-let exploreSearchTimer = null;
-
-window.searchExplore = function(val) {
-    clearTimeout(exploreSearchTimer);
-    const grid = document.getElementById('all-users-grid');
-    if (!grid) return;
-    if (!val) { loadAllUsers(); return; }
-
-    exploreSearchTimer = setTimeout(async () => {
-        try {
-            const [snap1, snap2] = await Promise.all([
-                getDocs(query(collection(db, 'users'), where('displayName', '>=', val), where('displayName', '<=', val + '\uf8ff'), limit(10))),
-                getDocs(query(collection(db, 'users'), where('username', '>=', val.toLowerCase()), where('username', '<=', val.toLowerCase() + '\uf8ff'), limit(10)))
-            ]);
-            const seen = new Set();
-            grid.innerHTML = '';
-            [...snap1.docs, ...snap2.docs].forEach(d => {
-                if (seen.has(d.id) || d.id === currentUser?.uid) return;
-                seen.add(d.id);
-                grid.appendChild(createUserCard(d.id, d.data()));
-            });
-        } catch (e) { console.error(e); }
-    }, 400);
-};
-
-function loadAllUsers() {
-    const grid = document.getElementById('all-users-grid');
-    if (!grid) return;
-    grid.innerHTML = `<div style="grid-column:1/-1;"><div class="suggest-skeleton"></div><div class="suggest-skeleton"></div></div>`;
-
-    getDocs(query(collection(db, 'users'), limit(20))).then(snap => {
-        grid.innerHTML = '';
-        snap.forEach(docSnap => {
-            if (docSnap.id === currentUser?.uid) return;
-            grid.appendChild(createUserCard(docSnap.id, docSnap.data()));
-        });
-    }).catch(console.error);
+let exploreFilter = 'all', postsPool = [], poolLoadedAt = 0;
+async function getPostsPool() {
+    if (Date.now() - poolLoadedAt < 30000 && postsPool.length) return postsPool;
+    try {
+        const s = await getDocs(query(collection(db, 'posts'), orderBy('createdAt', 'desc'), limit(150)));
+        postsPool = s.docs.map(d => ({ id: d.id, ...d.data() })).filter(canSee); poolLoadedAt = Date.now();
+    } catch (e) { console.warn('pool', e.code); }
+    return postsPool;
 }
-
-function createUserCard(userId, userData) {
-    const photo = userData.photoURL || getFallbackAvatar(userData.displayName);
-    const card = document.createElement('div');
-    card.className = 'user-card glass-card';
-    card.innerHTML = `
-        <img src="${photo}" data-name="${userData.displayName || 'User'}"
-             style="width:56px;height:56px;border-radius:50%;object-fit:cover;margin-bottom:8px;">
-        <div style="font-weight:600;font-size:0.87rem;margin-bottom:2px;">${escapeHTML(userData.displayName || 'Foydalanuvchi')}</div>
-        <div style="font-size:0.75rem;color:var(--text-muted);margin-bottom:10px;">@${escapeHTML(userData.username || 'user')}</div>
-        <div style="display:flex;gap:6px;">
-            <button onclick="viewUserProfile('${userId}')"
-                style="background:var(--bg-hover);border:1px solid var(--border);color:inherit;padding:6px 12px;border-radius:20px;font-size:0.78rem;cursor:pointer;">Ko'rish</button>
-            <button onclick="followUser('${userId}')"
-                style="background:var(--accent);border:none;color:#fff;padding:6px 12px;border-radius:20px;font-size:0.78rem;cursor:pointer;">Obuna</button>
-        </div>`;
-    return card;
+function userCardHTML(u) {
+    return `<div class="user-card">
+        <img src="${esc(avatarOf(u.photoURL, u.displayName))}" data-name="${esc(u.displayName)}" alt="" data-act="profile" data-uid="${esc(u.id)}">
+        <div class="uc-name">${esc(u.displayName || 'Foydalanuvchi')}</div>
+        <div class="uc-user">@${esc(u.username || 'user')}</div>
+        <div class="uc-actions"><button class="btn-secondary small" data-act="profile" data-uid="${esc(u.id)}">Ko'rish</button>
+        <button class="btn-primary small" data-act="follow" data-uid="${esc(u.id)}">Obuna</button></div></div>`;
 }
+const FILTER_WORDS = { tech: ['tech', 'coding', 'python', 'javascript', 'dastur', 'ai', 'it', 'code', 'developer'], music: ['music', 'musiqa', 'rap', 'gitara', 'jazz', 'fl studio', 'qo\'shiq'] };
+async function renderExplore(term = '') {
+    const grid = $('all-users-grid'), pg = $('explore-posts'), trend = document.querySelector('.trending-topics'), usersSec = document.querySelector('.top-users-section');
+    if (!grid || !me) return;
+    const f = exploreFilter, t = term.trim();
+    const showUsers = ['all', 'people', 'tech', 'music'].includes(f) || (t && f !== 'posts' && f !== 'tags');
+    const showPosts = ['all', 'posts', 'tech', 'music'].includes(f) && (t || f !== 'all');
+    if (trend) trend.style.display = (f === 'all' || f === 'tags') && !t ? '' : 'none';
+    if (usersSec) usersSec.style.display = showUsers ? '' : 'none';
+    if (pg) pg.style.display = showPosts ? '' : 'none';
 
-document.querySelectorAll('.filter-chips .chip').forEach(chip => {
-    chip.addEventListener('click', () => {
-        document.querySelectorAll('.filter-chips .chip').forEach(c => c.classList.remove('active'));
-        chip.classList.add('active');
-        const f = chip.getAttribute('data-filter');
-        if (f === 'all' || f === 'people') loadAllUsers();
-    });
-});
-
-function loadTrending() {
-    const list = document.getElementById('trendingList');
-    if (!list) return;
-    const trends = [
-        { tag: 'rivion', count: '2.4K', hot: true },
-        { tag: 'uzbektech', count: '1.8K' },
-        { tag: 'coding', count: '956' },
-        { tag: 'startup', count: '743' },
-        { tag: 'design', count: '612' }
-    ];
-    list.innerHTML = '';
-    trends.forEach((t, i) => {
-        const item = document.createElement('div');
-        item.className = 'trending-item';
-        item.onclick = () => window.searchByTag(t.tag);
-        item.innerHTML = `
-            <span style="width:22px;height:22px;background:var(--bg-hover);border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:0.75rem;font-weight:700;flex-shrink:0;">${i + 1}</span>
-            <div style="flex:1;">
-                <strong style="font-size:0.9rem;">#${t.tag}</strong>
-                <p style="margin:0;font-size:0.76rem;color:var(--text-muted);">${t.count} post</p>
-            </div>
-            ${t.hot ? '<i class="fas fa-fire" style="color:#ff6b35;font-size:0.85rem;"></i>' : ''}`;
-        list.appendChild(item);
-    });
+    if (showUsers) {
+        grid.innerHTML = '<div class="empty-state"><div class="loading-spinner"></div></div>';
+        let users;
+        if (t && !t.startsWith('#')) users = await searchUsers(t);
+        else {
+            const s = await getDocs(query(collection(db, 'users'), limit(60))).catch(() => ({ docs: [] }));
+            users = s.docs.filter(d => d.id !== me.uid).map(d => ({ id: d.id, ...d.data() }));
+            const words = FILTER_WORDS[f];
+            if (words) users = users.filter(u => words.some(w => `${u.interests || ''} ${u.bio || ''} ${u.study || ''}`.toLowerCase().includes(w)));
+            users = users.slice(0, 24);
+        }
+        grid.innerHTML = users.length ? users.map(userCardHTML).join('') : `<div class="empty-state"><p>Hech kim topilmadi</p></div>`;
+        syncFollowButtons();
+    }
+    if (showPosts && pg) {
+        const pool = await getPostsPool();
+        let items = pool;
+        if (t.startsWith('#')) items = pool.filter(p => (p.tags || []).includes(t.slice(1).toLowerCase()) || (p.content || '').toLowerCase().includes(t.toLowerCase()));
+        else if (t) items = pool.filter(p => (p.content || '').toLowerCase().includes(t.toLowerCase()));
+        const words = FILTER_WORDS[f];
+        if (words) items = items.filter(p => words.some(w => (p.content || '').toLowerCase().includes(w)));
+        pg.innerHTML = `<div class="section-head"><h3>Postlar</h3></div>` + (items.length ? items.slice(0, 20).map(p => postHTML(p.id, p)).join('') : `<div class="empty-state"><p>Mos post topilmadi</p></div>`);
+        hydrateAuthors(pg); syncBookmarkButtons(); syncFollowButtons();
+    }
 }
-
-window.searchByTag = function(tag) {
+function loadExplore() { renderExplore($('exploreSearch')?.value || ''); loadTrending(); }
+window.searchExplore = debounce((val) => renderExplore(val || ''), 350);
+document.querySelectorAll('.filter-chips .chip').forEach(chip => chip.addEventListener('click', () => {
+    document.querySelectorAll('.filter-chips .chip').forEach(c => c.classList.remove('active'));
+    chip.classList.add('active'); exploreFilter = chip.dataset.filter || 'all';
+    renderExplore($('exploreSearch')?.value || '');
+}));
+window.searchByTag = (tag) => {
     window.showSection('explore');
-    const input = document.getElementById('exploreSearch');
-    if (input) { input.value = `#${tag}`; }
+    const i = $('exploreSearch'); if (i) i.value = `#${tag}`;
+    exploreFilter = 'posts';
+    document.querySelectorAll('.filter-chips .chip').forEach(c => c.classList.toggle('active', c.dataset.filter === 'posts'));
+    renderExplore(`#${tag}`);
 };
+
+// Haqiqiy trendlar: so'nggi postlardagi hashtaglar
+async function loadTrending() {
+    const pool = await getPostsPool();
+    const counts = {};
+    pool.forEach(p => (p.tags?.length ? p.tags : extractTags(p.content)).forEach(t => counts[t] = (counts[t] || 0) + 1));
+    const top = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 8);
+    const html = top.length ? top.map(([t, c], i) => `
+        <div class="trending-item" data-act="tag" data-tag="${esc(t)}"><span class="tag-rank">${i + 1}</span>
+        <div class="tag-info"><strong>#${esc(t)}</strong><span>${c} ta post</span></div>${i === 0 ? '<i class="fas fa-fire trending-fire"></i>' : ''}</div>`).join('')
+        : `<p class="muted-note">Hozircha hashtag yo'q. Postingizga #hashtag qo'shing!</p>`;
+    [$('trendingList'), $('widgetTrending')].forEach(el => { if (el) el.innerHTML = html; });
+}
 window.loadMoreTrending = loadTrending;
 
-// ============================================================
-// USER PROFILE MODAL
-// ============================================================
-window.viewUserProfile = async (userId) => {
-    if (!userId || userId === 'undefined') return;
-    if (currentUser && userId === currentUser.uid) { window.showSection('profile'); return; }
-
-    const modal = document.getElementById('user-profile-modal');
-    if (!modal) return;
-
+// Tavsiya etilganlar (obuna bo'lmagan odamlar)
+async function loadWidgets() {
+    const box = $('widgetSuggest');
+    if (!box || !me) return;
     try {
-        const snap = await getDoc(doc(db, 'users', userId));
-        if (!snap.exists()) return;
-        const data = snap.data();
-
-        document.getElementById('p-modal-name').textContent     = data.displayName || 'Ismsiz';
-        document.getElementById('p-modal-username').textContent = `@${data.username || 'foydalanuvchi'}`;
-        document.getElementById('p-modal-bio').textContent      = data.bio || '';
-        document.getElementById('p-modal-followers').textContent = data.followers?.length || 0;
-        document.getElementById('p-modal-following').textContent = data.following?.length || 0;
-        setSafeImage(document.getElementById('p-modal-img'), data.photoURL, data.displayName);
-
-        const isFollowing = data.followers?.includes(currentUser?.uid);
-        const followBtn = document.getElementById('p-modal-follow-btn');
-        const msgBtn    = document.getElementById('p-modal-msg-btn');
-
-        if (followBtn) {
-            followBtn.innerHTML = isFollowing
-                ? '<i class="fas fa-user-check"></i> Obuna bo\'ldingiz'
-                : '<i class="fas fa-user-plus"></i> Obuna bo\'lish';
-            followBtn.style.background = isFollowing ? 'var(--bg-hover)' : '';
-            followBtn.onclick = () => window.followUser(userId);
-        }
-        if (msgBtn) {
-            msgBtn.onclick = () => {
-                window.closeProfileModal();
-                window.showSection('chat');
-                window.selectUserForChat(userId, data.displayName, data.photoURL);
-            };
-        }
-        modal.style.display = 'flex';
-    } catch (err) { console.error('Profil modali xatosi:', err); }
-};
-
-window.closeProfileModal = () => {
-    const modal = document.getElementById('user-profile-modal');
-    if (modal) modal.style.display = 'none';
-};
-
-// ============================================================
-// FOLLOW / UNFOLLOW
-// ============================================================
-const followThrottle = new Set();
-
-window.followUser = async (targetUserId) => {
-    if (!targetUserId || targetUserId === 'undefined') return;
-    if (!currentUser) return showToast('Avval tizimga kiring!', 'error');
-    if (currentUser.uid === targetUserId) return showToast("O'zingizga obuna bo'la olmaysiz!", 'info');
-    if (followThrottle.has(targetUserId)) return;
-
-    followThrottle.add(targetUserId);
-    setTimeout(() => followThrottle.delete(targetUserId), 2000);
-
-    try {
-        const targetRef  = doc(db, 'users', targetUserId);
-        const currentRef = doc(db, 'users', currentUser.uid);
-        const targetSnap = await getDoc(targetRef);
-        const isFollowing = targetSnap.data()?.followers?.includes(currentUser.uid);
-
-        if (isFollowing) {
-            await updateDoc(currentRef, { following: arrayRemove(targetUserId) });
-            await updateDoc(targetRef,  { followers: arrayRemove(currentUser.uid) });
-            showToast('Obunadan chiqildi', 'info');
-        } else {
-            await updateDoc(currentRef, { following: arrayUnion(targetUserId) });
-            await updateDoc(targetRef,  { followers: arrayUnion(currentUser.uid) });
-            await window.sendNotification(targetUserId, 'follow', '');
-            showToast("Obuna bo'ldingiz! 🎉", 'success');
-        }
-    } catch (err) { console.error('Follow xatosi:', err); }
-};
-
-window.showConnections = async (type) => {
-    const modal = document.getElementById('connection-modal');
-    const listContainer = document.getElementById('users-list');
-    const title = document.getElementById('modal-title');
-    if (!modal || !listContainer) return;
-
-    if (title) title.textContent = type === 'followers' ? 'Obunachilar' : 'Obunalar';
-    listContainer.innerHTML = '<p style="text-align:center;padding:20px;color:var(--text-muted);">Yuklanmoqda...</p>';
-    modal.style.display = 'flex';
-
-    try {
-        const snap = await getDoc(doc(db, 'users', currentUser.uid));
-        const ids = snap.data()?.[type] || [];
-        listContainer.innerHTML = '';
-
-        if (!ids.length) {
-            listContainer.innerHTML = `<p style="text-align:center;padding:20px;color:var(--text-muted);">Hozircha hech kim yo'q.</p>`;
-            return;
-        }
-
-        for (const id of ids.slice(0, 50)) { // Max 50
-            const uSnap = await getDoc(doc(db, 'users', id));
-            if (!uSnap.exists()) continue;
-            const u = uSnap.data();
-            const item = document.createElement('div');
-            item.className = 'user-modal-item';
-            item.innerHTML = `
-                <img src="${u.photoURL || getFallbackAvatar(u.displayName)}" data-name="${u.displayName}"
-                     style="width:40px;height:40px;border-radius:50%;object-fit:cover;">
-                <div class="user-modal-info">
-                    <strong>${escapeHTML(u.displayName || 'User')}</strong>
-                    <span>@${escapeHTML(u.username || 'user')}</span>
-                </div>
-                ${type === 'following' ? `<button onclick="followUser('${id}')"
-                    style="background:var(--bg-hover);border:1px solid var(--border);color:inherit;padding:6px 12px;border-radius:20px;font-size:0.78rem;cursor:pointer;">Bekor</button>` : ''}`;
-            item.onclick = () => viewUserProfile(id);
-            listContainer.appendChild(item);
-        }
-    } catch (e) { console.error(e); }
-};
-
-// ============================================================
-// PROFIL TAHRIRLASH
-// ============================================================
-window.openMyProfileModal = async () => {
-    const modal = document.getElementById('my-profile-edit-modal');
-    if (!modal) return;
-    modal.style.display = 'flex';
-    if (!currentUser) return;
-
-    try {
-        const snap = await getDoc(doc(db, 'users', currentUser.uid));
-        if (!snap.exists()) return;
-        const d = snap.data();
-        const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val || ''; };
-        ['username','display-name','birthdate','gender','city','website','study','bio','goals','interests','travel','github','telegram'].forEach(k => {
-            const key = k === 'display-name' ? 'displayName' : k === 'display-name' ? 'displayName' : k;
-            setVal(`edit-${k}`, d[key === 'display-name' ? 'displayName' : key] || d[k]);
-        });
-        setVal('edit-gender', d.gender || 'male');
-        setVal('edit-display-name', d.displayName);
-        // Char count
-        const bioEl = document.getElementById('edit-bio');
-        const countEl = document.getElementById('bioCharCount');
-        if (bioEl && countEl) countEl.textContent = bioEl.value.length;
-    } catch (e) { console.error(e); }
-};
-
-window.closeMyProfileModal = () => {
-    const modal = document.getElementById('my-profile-edit-modal');
-    if (modal) modal.style.display = 'none';
-};
-
-window.openMyProfileSettings = window.openMyProfileModal;
-
-document.getElementById('edit-bio')?.addEventListener('input', function() {
-    const c = document.getElementById('bioCharCount');
-    if (c) c.textContent = this.value.length;
-});
-
-let usernameCheckTimer = null;
-window.checkUsernameAvailability = (username) => {
-    clearTimeout(usernameCheckTimer);
-    const status  = document.getElementById('username-status');
-    const saveBtn = document.getElementById('saveProfileBtn');
-    if (!status) return;
-
-    if (username.length < 3) {
-        status.textContent = 'Juda qisqa'; status.style.color = 'var(--warning)';
-        return;
-    }
-
-    usernameCheckTimer = setTimeout(async () => {
-        try {
-            const q = query(collection(db, 'users'), where('username', '==', username.toLowerCase()));
-            const snap = await getDocs(q);
-            const isMine = snap.docs.some(d => d.id === currentUser?.uid);
-            if (!snap.empty && !isMine) {
-                status.textContent = '✗ Band'; status.style.color = 'var(--danger)';
-                if (saveBtn) saveBtn.disabled = true;
-            } else {
-                status.textContent = isMine ? '↩ Joriy' : '✓ Bo\'sh';
-                status.style.color = 'var(--success)';
-                if (saveBtn) saveBtn.disabled = false;
-            }
-        } catch (e) { console.error(e); }
-    }, 500);
-};
-
-// ============================================================
-// 🔧 FIX #8 — saveProfileChanges (location.reload() loop)
-// Muammo: reload → onAuthStateChanged → loadRecentChats va boshqa
-//         listener stack → ko'p marta ishga tushish
-// Yechim: reload o'rniga UI ni to'g'ridan-to'g'ri yangilash
-// ============================================================
-window.saveProfileChanges = async () => {
-    if (!currentUser) return;
-    const saveBtn = document.getElementById('saveProfileBtn');
-    if (saveBtn) { saveBtn.disabled = true; saveBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i>'; }
-
-    try {
-        const getVal = (id) => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
-        const birthdate = getVal('edit-birthdate');
-        const photoURL  = currentUser.photoURL || '';
-
-        const data = {
-            username:    getVal('edit-username').toLowerCase(),
-            displayName: getVal('edit-display-name'),
-            birthdate,
-            age:         calculateAge(birthdate),
-            gender:      getVal('edit-gender'),
-            city:        getVal('edit-city'),
-            website:     getVal('edit-website'),
-            study:       getVal('edit-study'),
-            bio:         getVal('edit-bio'),
-            goals:       getVal('edit-goals'),
-            interests:   getVal('edit-interests'),
-            travel:      getVal('edit-travel'),
-            github:      getVal('edit-github'),
-            telegram:    getVal('edit-telegram'),
-            photoURL,
-            lastUpdate:  serverTimestamp()
-        };
-
-        await setDoc(doc(db, 'users', currentUser.uid), data, { merge: true });
-        await updateProfile(currentUser, { displayName: data.displayName });
-
-        // 🔧 UI to'g'ridan-to'g'ri yangilash — reload yo'q
-        currentUserData = { ...currentUserData, ...data };
-        updateAllNames(data.displayName, data.username);
-        renderProfileSection(currentUserData, currentUser);
-
-        // Drawer yangilash
-        const dn = document.getElementById('drawerName');
-        const dh = document.getElementById('drawerHandle');
-        if (dn) dn.textContent = data.displayName;
-        if (dh) dh.textContent = data.username ? `@${data.username}` : '@username';
-
-        showToast('Profil muvaffaqiyatli yangilandi! ✅', 'success');
-        window.closeMyProfileModal();
-
-    } catch (error) {
-        console.error('Saqlashda xatolik:', error);
-        showToast('Xatolik: ' + error.message, 'error');
-    } finally {
-        if (saveBtn) { saveBtn.disabled = false; saveBtn.innerHTML = '<i class="fas fa-check"></i> Saqlash'; }
-    }
-};
-
-window.updateAgeDisplay = function(birthdate) {
-    if (!birthdate) return;
-    const el = document.getElementById('user-display-age');
-    if (el) el.textContent = `${calculateAge(birthdate)} yosh`;
-};
-
-// ============================================================
-// PROFIL RASM YUKLASH
-// ============================================================
-document.getElementById('profile-upload')?.addEventListener('change', async (e) => {
-    const file = e.target.files[0];
-    if (!file || !currentUser) return;
-    const reader = new FileReader();
-    reader.onload = async (ev) => {
-        const base64 = ev.target.result;
-        try {
-            await updateDoc(doc(db, 'users', currentUser.uid), { photoURL: base64 });
-            updateAllAvatars(base64, currentUser.displayName);
-            showToast('Profil rasmi yangilandi! 📸', 'success');
-        } catch (err) { console.error(err); showToast('Rasm yuklanmadi!', 'error'); }
-    };
-    reader.onerror = () => showToast("Rasmni o'qishda xatolik!", 'error');
-    reader.readAsDataURL(file);
-});
-
-document.getElementById('cover-upload')?.addEventListener('change', (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = async (ev) => {
-        const cover = document.getElementById('profileCover');
-        if (cover) cover.style.backgroundImage = `url(${ev.target.result})`;
-        try {
-            await updateDoc(doc(db, 'users', currentUser.uid), { coverURL: ev.target.result });
-        } catch (err) { console.error(err); }
-    };
-    reader.onerror = () => showToast('Muqova rasmi yuklanmadi!', 'error');
-    reader.readAsDataURL(file);
-});
-
-window.updateProfileDisplay = async () => {
-    if (!currentUser) return;
-    try {
-        const snap = await getDoc(doc(db, 'users', currentUser.uid));
-        if (snap.exists()) renderProfileSection(snap.data(), currentUser);
-    } catch (e) { console.error(e); }
-};
-
-// ============================================================
-// PREMIUM
-// ============================================================
-window.buyPremium = async () => {
-    if (!currentUser) return;
-    if (!confirm('Premium obunani faollashtirmoqchimisiz? (Demo: bepul)')) return;
-    try {
-        await updateDoc(doc(db, 'users', currentUser.uid), {
-            isVerified: true, isPremium: true, premiumSince: serverTimestamp()
-        });
-        document.getElementById('verifiedBadge')?.style.setProperty('display', 'inline-flex');
-        document.getElementById('premiumBadge')?.style.setProperty('display', 'inline-flex');
-        showToast('Tabriklaymiz! RIVION Premium faollashtirildi! 👑', 'success');
-    } catch (err) { console.error(err); }
-};
-
-// ============================================================
-// BOOKMARKS
-// ============================================================
-window.openBookmarks = () => window.showSection('bookmarks');
-
-function loadBookmarks() {
-    if (!currentUser) return;
-    const list = document.getElementById('bookmarks-list');
-    if (!list) return;
-    list.innerHTML = `<div class="empty-state"><div class="loading-spinner"></div></div>`;
-
-    const q = query(
-        collection(db, 'users', currentUser.uid, 'bookmarks'),
-        orderBy('savedAt', 'desc')
-    );
-    // Bookmarks uchun alohida listener yo'q — bir martalik getDocs
-    getDocs(q).then(snap => {
-        list.innerHTML = '';
-        if (snap.empty) {
-            list.innerHTML = `<div class="empty-state"><div class="empty-icon"><i class="fas fa-bookmark"></i></div><p>Saqlanganlar hali yo'q</p></div>`;
-            return;
-        }
-        snap.forEach(d => list.appendChild(createPostCard(d.data(), d.id)));
-    }).catch(console.error);
+        const s = await getDocs(query(collection(db, 'users'), limit(30)));
+        const list = s.docs.filter(d => d.id !== me.uid && !following.has(d.id)).map(d => ({ id: d.id, ...d.data() })).slice(0, 4);
+        box.innerHTML = list.length ? list.map(u => `
+            <div class="suggest-item"><img src="${esc(avatarOf(u.photoURL, u.displayName))}" data-name="${esc(u.displayName)}" alt="" data-act="profile" data-uid="${esc(u.id)}">
+            <div class="suggest-info" data-act="profile" data-uid="${esc(u.id)}"><strong>${esc(u.displayName || 'User')}</strong><span>@${esc(u.username || 'user')}</span></div>
+            <button class="mini-follow" data-act="follow" data-uid="${esc(u.id)}">Obuna</button></div>`).join('')
+            : `<p class="muted-note">Hozircha tavsiya yo'q</p>`;
+        syncFollowButtons();
+    } catch (e) { box.innerHTML = ''; }
 }
 
-window.manageCollections = () => showToast("To'plamlarni boshqarish tez kunda! 📁", 'info');
-window.addCollection = () => {
-    const name = prompt("Yangi to'plam nomi:");
-    if (name) showToast(`"${name}" to'plami yaratildi! ✅`, 'success');
+// ============================================================
+// BOSHQA FOYDALANUVCHI PROFILI (modal)
+// ============================================================
+window.viewUserProfile = async (userId) => {
+    if (!userId || userId === 'undefined' || userId === 'null') return;
+    if (me && userId === me.uid) { window.showSection('profile'); return; }
+    const modal = $('user-profile-modal');
+    if (!modal) return;
+    const u = await getUser(userId, true);
+    if (!u) return showToast('Foydalanuvchi topilmadi', 'error');
+    $('p-modal-name').textContent = u.displayName || 'Ismsiz';
+    $('p-modal-username').textContent = `@${u.username || 'foydalanuvchi'}`;
+    $('p-modal-bio').textContent = u.bio || '';
+    $('p-modal-followers').textContent = u.followers?.length || 0;
+    $('p-modal-following').textContent = u.following?.length || 0;
+    setSafeImage($('p-modal-img'), u.photoURL, u.displayName);
+    const cover = document.querySelector('#user-profile-modal .up-cover');
+    if (cover) cover.style.backgroundImage = safeUrl(u.coverURL) ? `url("${safeUrl(u.coverURL)}")` : '';
+    $('p-modal-posts').textContent = '…';
+    getDocs(query(collection(db, 'posts'), where('uid', '==', userId))).then(s => { $('p-modal-posts').textContent = s.docs.filter(d => canSee({ id: d.id, ...d.data() })).length; }).catch(() => { $('p-modal-posts').textContent = '0'; });
+    const fb = $('p-modal-follow-btn'), mb = $('p-modal-msg-btn');
+    if (fb) { fb.dataset.act = 'follow'; fb.dataset.uid = userId; fb.onclick = null; }
+    if (mb) mb.onclick = () => { window.closeProfileModal(); window.showSection('chat'); window.selectUserForChat(userId, u.displayName, u.photoURL); };
+    syncFollowButtons();
+    modal.style.display = 'flex';
+};
+window.closeProfileModal = () => { const m = $('user-profile-modal'); if (m) m.style.display = 'none'; };
+
+window.showConnections = async (type, uid = me?.uid) => {
+    const modal = $('connection-modal'), box = $('users-list');
+    if (!modal || !box) return;
+    $('modal-title').textContent = type === 'followers' ? 'Obunachilar' : 'Obunalar';
+    box.innerHTML = '<div class="empty-state"><div class="loading-spinner"></div></div>';
+    modal.style.display = 'flex';
+    const owner = uid === me?.uid ? meData : await getUser(uid);
+    const ids = (owner?.[type] || []).slice(0, 60);
+    const users = (await Promise.all(ids.map(i => getUser(i)))).filter(Boolean);
+    box.innerHTML = users.length ? users.map(u => `
+        <div class="user-modal-item"><img src="${esc(avatarOf(u.photoURL, u.displayName))}" data-name="${esc(u.displayName)}" alt="">
+        <div class="user-modal-info" data-act="profile" data-uid="${esc(u.id)}"><strong>${esc(u.displayName || 'User')}</strong><span>@${esc(u.username || 'user')}</span></div>
+        ${u.id !== me.uid ? `<button class="btn-secondary small" data-act="follow" data-uid="${esc(u.id)}">Obuna</button>` : ''}</div>`).join('')
+        : `<p class="muted-note" style="padding:20px;text-align:center">Hozircha hech kim yo'q.</p>`;
+    syncFollowButtons();
+};
+ACT.profile = (el) => { $('connection-modal') && ($('connection-modal').style.display = 'none'); window.viewUserProfile(el.dataset.uid); };
+
+// ============================================================
+// O'Z PROFILIM
+// ============================================================
+let myPostsCache = [], profileTab = 'thoughts';
+function renderProfileSection() {
+    if (!meData) return;
+    const set = (id, v) => { const el = $(id); if (el) el.textContent = v; };
+    const g = meData.gender === 'male' ? '♂' : meData.gender === 'female' ? '♀' : '';
+    set('user-profile-name', `${myName()} ${g}`.trim());
+    set('user-profile-handle', meData.username ? `@${meData.username}` : '@username');
+    set('user-profile-bio', meData.bio || 'Hali bio kiritilmagan...');
+    set('user-display-age', meData.age ? `${meData.age} yosh` : '');
+    set('user-display-city', meData.city || ''); set('user-display-study', meData.study || '');
+    set('user-display-goals', meData.goals || '—'); set('user-display-interests', meData.interests || '—'); set('user-display-travel', meData.travel || '—');
+    [['profileAgeChip', meData.age], ['profileCityChip', meData.city], ['profileStudyChip', meData.study]].forEach(([id, v]) => { const el = $(id); if (el) el.style.display = v ? 'inline-flex' : 'none'; });
+    $('premiumBadge') && ($('premiumBadge').style.display = meData.isPremium ? 'inline-flex' : 'none');
+    set('followers-count', meData.followers?.length || 0); set('following-count', meData.following?.length || 0);
+    const cover = $('profileCover');
+    if (cover) cover.style.backgroundImage = safeUrl(meData.coverURL) ? `url("${safeUrl(meData.coverURL)}")` : '';
+    const links = $('profileLinks');
+    if (links) {
+        const items = [];
+        if (meData.website) { const w = /^https?:\/\//.test(meData.website) ? meData.website : 'https://' + meData.website; items.push(`<a href="${esc(w)}" target="_blank" rel="noopener noreferrer"><i class="fas fa-link"></i> ${esc(meData.website.replace(/^https?:\/\//, ''))}</a>`); }
+        if (meData.github) items.push(`<a href="https://${esc(meData.github.replace(/^https?:\/\//, ''))}" target="_blank" rel="noopener noreferrer"><i class="fab fa-github"></i> GitHub</a>`);
+        if (meData.telegram) items.push(`<a href="https://t.me/${esc(meData.telegram.replace(/^@/, ''))}" target="_blank" rel="noopener noreferrer"><i class="fab fa-telegram"></i> ${esc(meData.telegram)}</a>`);
+        links.innerHTML = items.join('');
+    }
+    loadMyPosts();
+}
+function loadMyPosts() {
+    if (!me) return;
+    const col = collection(db, 'posts');
+    listen('myPosts', query(col, where('uid', '==', me.uid), orderBy('createdAt', 'desc'), limit(100)), query(col, where('uid', '==', me.uid), limit(100)), (docs) => {
+        myPostsCache = docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (toMs(b.createdAt) || Date.now()) - (toMs(a.createdAt) || Date.now()));
+        const likes = myPostsCache.reduce((s, p) => s + (p.likes?.length || 0), 0);
+        const set = (id, v) => { const el = $(id); if (el) el.textContent = v; };
+        set('total-likes-count', likes); set('post-count', myPostsCache.length);
+        renderMyPosts();
+    });
+}
+function renderMyPosts() {
+    const grid = $('my-posts-list');
+    if (!grid) return;
+    const media = profileTab === 'media' || profileTab === 'reels';
+    grid.classList.toggle('media-grid', media);
+    let items;
+    if (profileTab === 'media') items = myPostsCache.filter(p => p.mediaURL);
+    else if (profileTab === 'reels') items = myPostsCache.filter(p => p.videoURL);
+    else if (profileTab === 'tagged') items = myPostsCache.filter(p => (p.content || '').includes(`@${meData?.username}`) && meData?.username);
+    else items = myPostsCache.filter(p => !p.mediaURL && !p.videoURL);
+    if (!items.length) { grid.innerHTML = `<div class="empty-state-minimal"><i class="fas fa-pen-nib"></i><p>Bu bo'limda hali hech narsa yo'q</p></div>`; return; }
+    grid.innerHTML = items.map(p => media
+        ? `<div class="media-post-item" data-act="openPost" data-id="${p.id}">${p.mediaURL ? `<img src="${esc(safeUrl(p.mediaURL))}" alt="" loading="lazy">` : `<video src="${esc(safeUrl(p.videoURL))}" preload="metadata" muted></video>`}</div>`
+        : `<div class="thought-bubble" data-act="openPost" data-id="${p.id}">${richText(p.content || '')}<small>${formatTimeAgo(toMs(p.createdAt))}</small></div>`).join('');
+}
+ACT.openPost = (el) => window.openPostModal(el.dataset.id);
+document.querySelectorAll('.rivion-tabs button').forEach(tab => tab.addEventListener('click', () => {
+    document.querySelectorAll('.rivion-tabs button').forEach(t => t.classList.remove('active'));
+    tab.classList.add('active'); profileTab = tab.dataset.ptab; renderMyPosts();
+}));
+window.updateProfileDisplay = renderProfileSection;
+
+// ---- Profil tahrirlash ----
+window.openMyProfileModal = async () => {
+    const modal = $('my-profile-edit-modal');
+    if (!modal || !meData) return;
+    const set = (id, v) => { const el = $(id); if (el) el.value = v ?? ''; };
+    ['username', 'birthdate', 'city', 'website', 'study', 'bio', 'goals', 'interests', 'travel', 'github', 'telegram'].forEach(k => set(`edit-${k}`, meData[k]));
+    set('edit-display-name', meData.displayName); set('edit-gender', meData.gender || 'male');
+    $('bioCharCount').textContent = ($('edit-bio').value || '').length;
+    $('username-status').textContent = '';
+    $('saveProfileBtn').disabled = false;
+    modal.style.display = 'flex';
+};
+window.openMyProfileSettings = window.openMyProfileModal;
+window.closeMyProfileModal = () => { const m = $('my-profile-edit-modal'); if (m) m.style.display = 'none'; };
+$('edit-bio')?.addEventListener('input', function () { $('bioCharCount').textContent = this.value.length; });
+
+const USERNAME_RE = /^[a-z0-9_.]{3,20}$/;
+window.checkUsernameAvailability = debounce(async (raw) => {
+    const status = $('username-status'), save = $('saveProfileBtn');
+    const username = (raw || '').trim().toLowerCase();
+    if (!status) return;
+    if (!username) { status.textContent = ''; save.disabled = false; return; }
+    if (!USERNAME_RE.test(username)) { status.textContent = '3-20 ta: a-z, 0-9, _ .'; status.style.color = 'var(--danger)'; save.disabled = true; return; }
+    try {
+        const s = await getDocs(query(collection(db, 'users'), where('username', '==', username)));
+        const taken = s.docs.some(d => d.id !== me.uid);
+        status.textContent = taken ? '✗ Band' : (username === meData?.username ? '↩ Joriy' : '✓ Bo\'sh');
+        status.style.color = taken ? 'var(--danger)' : 'var(--success)';
+        save.disabled = taken;
+    } catch (e) { status.textContent = ''; save.disabled = false; }
+}, 450);
+window.updateAgeDisplay = (b) => { if (b && $('user-display-age')) $('user-display-age').textContent = `${calculateAge(b)} yosh`; };
+
+window.saveProfileChanges = async () => {
+    if (!me) return;
+    const btn = $('saveProfileBtn');
+    const val = (id) => ($(id)?.value || '').trim();
+    const username = val('edit-username').toLowerCase().replace(/^@/, '');
+    const displayName = val('edit-display-name');
+    if (!displayName) return showToast('Ismingizni kiriting', 'error');
+    if (username && !USERNAME_RE.test(username)) return showToast("Username noto'g'ri formatda", 'error');
+    btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
+    try {
+        if (username && username !== meData.username) {
+            const s = await getDocs(query(collection(db, 'users'), where('username', '==', username)));
+            if (s.docs.some(d => d.id !== me.uid)) throw new Error('Bu username band');
+        }
+        const birthdate = val('edit-birthdate');
+        // DIQQAT: photoURL ga tegilmaydi — avval yuklangan rasm o'chib ketmasligi uchun
+        const data = {
+            username, displayName, birthdate, age: calculateAge(birthdate), gender: val('edit-gender'),
+            city: val('edit-city'), website: val('edit-website'), study: val('edit-study'), bio: val('edit-bio'),
+            goals: val('edit-goals'), interests: val('edit-interests'), travel: val('edit-travel'),
+            github: val('edit-github'), telegram: val('edit-telegram'), lastUpdate: serverTimestamp()
+        };
+        await setDoc(doc(db, 'users', me.uid), data, { merge: true });
+        await updateProfile(me, { displayName }).catch(() => { });
+        showToast('Profil yangilandi', 'success');
+        window.closeMyProfileModal();
+    } catch (err) { console.error(err); showToast(err.message || 'Saqlab bo\'lmadi', 'error'); }
+    finally { btn.disabled = false; btn.innerHTML = '<i class="fas fa-check"></i> Saqlash'; }
 };
 
-document.querySelectorAll('.collection-chip[data-coll]').forEach(chip => {
-    chip.addEventListener('click', () => {
-        document.querySelectorAll('.collection-chip').forEach(c => c.classList.remove('active'));
-        chip.classList.add('active');
-    });
+// Avatar va muqova (siqiladi)
+$('profile-upload')?.addEventListener('change', async (e) => {
+    const f = e.target.files[0]; e.target.value = '';
+    if (!f || !me) return;
+    try {
+        const data = await compressImage(f, 400, 0.85, 120000);
+        await updateDoc(doc(db, 'users', me.uid), { photoURL: data });
+        showToast('Profil rasmi yangilandi', 'success');
+    } catch (err) { showToast(err.message || 'Rasm yuklanmadi', 'error'); }
 });
+$('cover-upload')?.addEventListener('change', async (e) => {
+    const f = e.target.files[0]; e.target.value = '';
+    if (!f || !me) return;
+    try {
+        const data = await compressImage(f, 1200, 0.8, 300000);
+        await updateDoc(doc(db, 'users', me.uid), { coverURL: data });
+        showToast('Muqova yangilandi', 'success');
+    } catch (err) { showToast(err.message || 'Muqova yuklanmadi', 'error'); }
+});
+window.shareProfile = async () => {
+    if (!me) return;
+    const url = `${location.origin}${location.pathname}?u=${me.uid}`;
+    try {
+        if (navigator.share) await navigator.share({ title: `${myName()} — RIVION`, url });
+        else { await navigator.clipboard.writeText(url); showToast('Profil havolasi nusxalandi', 'success'); }
+    } catch { }
+};
 
-window.openAnalytics = () => showToast('Tahlil bo\'limi tez kunda! 📊', 'info');
+// ---- Premium (demo), Tahlil, Qiziqishlar ----
+window.buyPremium = async () => {
+    if (!me) return;
+    if (meData?.isPremium) return showToast('Siz allaqachon Premium foydalanuvchisiz', 'info');
+    if (!confirm('Premium (demo, bepul) ni faollashtirasizmi?')) return;
+    try { await updateDoc(doc(db, 'users', me.uid), { isPremium: true, premiumSince: serverTimestamp() }); showToast('RIVION Premium faollashtirildi', 'success'); }
+    catch (e) { showToast('Amalga oshmadi', 'error'); }
+};
+window.openAnalytics = async () => {
+    if (!me) return;
+    const snap = await getDocs(query(collection(db, 'posts'), where('uid', '==', me.uid))).catch(() => null);
+    const ps = snap?.docs.map(d => d.data()) || [];
+    const likes = ps.reduce((s, p) => s + (p.likes?.length || 0), 0), com = ps.reduce((s, p) => s + (p.commentsCount || 0), 0);
+    showToast(`Postlar: ${ps.length} · Like: ${likes} · Izoh: ${com} · Obunachi: ${meData?.followers?.length || 0}`, 'info');
+};
+window.openInterests = () => {
+    const saved = new Set(meData?.interestTags || []);
+    document.querySelectorAll('.interest-tag').forEach(t => t.classList.toggle('active', saved.has(t.textContent.trim())));
+    const m = $('interests-modal'); if (m) { m.style.display = 'flex'; document.body.style.overflow = 'hidden'; }
+};
+window.closeInterests = async () => {
+    const m = $('interests-modal');
+    if (!m || m.style.display === 'none') return;
+    m.style.display = 'none'; document.body.style.overflow = '';
+    if (!me) return;
+    const tags = [...document.querySelectorAll('.interest-tag.active')].map(t => t.textContent.trim());
+    try { await updateDoc(doc(db, 'users', me.uid), { interestTags: tags }); } catch { }
+};
+document.querySelectorAll('.interest-tag').forEach(t => t.addEventListener('click', () => t.classList.toggle('active')));
+window.openInfo = () => { const m = $('info-modal'); if (m) { m.style.display = 'flex'; document.body.style.overflow = 'hidden'; } };
+window.closeInfo = () => { const m = $('info-modal'); if (m) { m.style.display = 'none'; document.body.style.overflow = ''; } };
+window.addHighlight = () => showToast("Highlight hali qo'shilmagan", 'info');
+window.openReelsSection = () => window.showSection('reels');
+window.openQuickCreate = () => { const s = $('quick-create-sheet'); if (!s) return; s.style.display = 'flex'; setTimeout(() => s.classList.add('active'), 10); };
+window.closeQuickCreate = () => { const s = $('quick-create-sheet'); if (!s) return; s.classList.remove('active'); setTimeout(() => { s.style.display = 'none'; }, 300); };
+$('logoutBtnDrawer')?.addEventListener('click', async () => {
+    if (!confirm('Chiqmoqchimisiz?')) return;
+    L.clear(); stopPresence(); stopChatListeners();
+    try { await signOut(auth); } catch (e) { console.error(e); }
+    location.href = 'index.html';
+});
 
 // ============================================================
 // REELS
 // ============================================================
- 
-// Global kesh (barcha yuklangan videolarni xotirada saqlash uchun)
-window.allReelsCache = [];
-
-// Yordamchi funksiya: Supabase havolasini CORS xatolaridan tozalash
-function getCleanVideoURL(url) {
+let reelsCache = [], selectedReelFile = null, reelObserver = null;
+const reelOpts = { comments: true };
+function cleanVideoURL(url) {
     if (!url) return '';
-    // Agar havola Supabase'ga tegishli bo'lsa va unda '/public/' bo'lmasa, uni to'g'rilaymiz
-    if (url.includes('supabase.co') && !url.includes('/object/public/')) {
-        return url.replace('/storage/v1/object/', '/storage/v1/object/public/');
-    }
+    if (url.includes('supabase.co') && !url.includes('/object/public/')) return url.replace('/storage/v1/object/', '/storage/v1/object/public/');
     return url;
 }
-
-// ==========================================
-// 1. REELS GRIDNI BAZADAN YUKLASH
-// ==========================================
-window.loadReels = async function() {
-    const grid = document.getElementById('reels-grid');
+window.loadReels = async function () {
+    const grid = $('reels-grid');
     if (!grid) return;
-    
-    grid.innerHTML = `<div style="grid-column:1/-1;text-align:center;padding:32px;"><div class="loading-spinner" style="margin:auto;"></div></div>`;
-
+    grid.innerHTML = '<div class="empty-state grid-span"><div class="loading-spinner"></div></div>';
     try {
-        // Firebase Firestore'dan ma'lumot olish
-        const q = query(collection(db, 'reels'), orderBy('createdAt', 'desc'), limit(20));
-        const snap = await getDocs(q);
-        grid.innerHTML = '';
-
-        if (snap.empty) {
-            grid.innerHTML = `<div class="empty-state" style="grid-column:1/-1;"><p>Hali Reels yo'q</p></div>`;
-            return;
-        }
-
-        window.allReelsCache = []; // Keshni tozalaymiz
-
-        snap.forEach(docSnap => {
-            const data = docSnap.data();
-            if (!data.videoURL) return;
-
-            // Havolani xavfsiz va toza holatga keltiramiz
-            const cleanURL = getCleanVideoURL(data.videoURL);
-
-            // ID ni ob'ekt ichiga majburiy joylaymiz va toza URL bilan yangilaymiz
-            const reelData = { id: docSnap.id, ...data, videoURL: cleanURL };
-            window.allReelsCache.push(reelData);
-
-            // Grid elementini yaratish
-            const el = document.createElement('div');
-            el.className = 'reel-thumb';
-            el.innerHTML = `
-                <video src="${cleanURL}" muted loop playsinline style="width:100%;height:100%;object-fit:cover;"></video>
-                <div class="reel-overlay">
-                    <span><i class="fas fa-heart"></i> ${data.likes?.length || 0}</span>
-                </div>`;
-            
-            // Grid element bosilganda to'g'ridan-to'g'ri keshlangan ob'ekt va ID ketadi
-            el.onclick = () => window.viewFullReel(reelData, reelData.id);
-
-            // Kichik videolarni avtomatik ijro etish (Grid ichida)
-            const video = el.querySelector('video');
-            const observer = new IntersectionObserver(entries => {
-                if (entries[0].isIntersecting) {
-                    video.play().catch(() => {});
-                } else {
-                    video.pause();
-                }
-            }, { threshold: 0.5 });
-            observer.observe(el);
-
-            grid.appendChild(el);
-        });
-    } catch (err) {
-        console.error('Reels yuklanmadi:', err);
-        grid.innerHTML = `<p style="color:red;text-align:center;grid-column:1/-1;">Yuklab bo'lmadi</p>`;
-    }
+        const s = await getDocs(query(collection(db, 'reels'), orderBy('createdAt', 'desc'), limit(30)));
+        reelsCache = s.docs.map(d => ({ id: d.id, ...d.data(), videoURL: cleanVideoURL(d.data().videoURL) })).filter(r => safeUrl(r.videoURL));
+        if (!reelsCache.length) { grid.innerHTML = `<div class="empty-state grid-span"><p>Hali Reels yo'q. Birinchi bo'ling!</p></div>`; return; }
+        grid.innerHTML = reelsCache.map(r => `
+            <div class="reel-thumb" data-act="openReel" data-id="${r.id}">
+                <video src="${esc(safeUrl(r.videoURL))}" muted loop playsinline preload="metadata"></video>
+                <div class="reel-overlay"><span><i class="fas fa-heart"></i> ${r.likes?.length || 0}</span></div>
+            </div>`).join('');
+        const io = new IntersectionObserver(es => es.forEach(en => { const v = en.target.querySelector('video'); en.isIntersecting ? v.play().catch(() => { }) : v.pause(); }), { threshold: 0.6 });
+        grid.querySelectorAll('.reel-thumb').forEach(t => io.observe(t));
+    } catch (err) { console.error('Reels:', err); grid.innerHTML = `<div class="empty-state grid-span"><p>Yuklab bo'lmadi</p></div>`; }
 };
+ACT.openReel = (el) => window.viewFullReel(null, el.dataset.id);
 
-// ==========================================
-// 2. MODAL ICHIGA BARCHA VIDEOLARNI CHIZISH
-// ==========================================
-window.openReelsFeed = (allReelsData, startDocId = null) => {
-    const container = document.getElementById('reels-snap-container');
-    if (!container) return;
-
-    container.innerHTML = ''; // Konteynerni tozalash
-
-    if (!allReelsData || allReelsData.length === 0) {
-        container.innerHTML = `<p style="color:white;text-align:center;padding:20px;">Videolar topilmadi.</p>`;
-        return;
-    }
-
-    // Tizimga kirgan foydalanuvchini aniqlaymiz
-    const currentUser = auth.currentUser;
-    const currentUserId = currentUser ? currentUser.uid : null;
-
-    // 1. Videolarni DOM ga chizamiz
-    allReelsData.forEach((data) => {
-        const docId = data.id;
-        if (!docId) return; // ID bo'lmasa o'tkazib yuboriladi
-
-        // Havolani bu yerda ham tekshirib tozalaymiz
-        const cleanURL = getCleanVideoURL(data.videoURL);
-
-        // --- LIKE HOLATINI TEKSHIRISH ---
-        const hasLiked = currentUserId && data.likes && data.likes.includes(currentUserId);
-        const heartClass = hasLiked ? 'fas fa-heart' : 'far fa-heart';
-        const heartColor = hasLiked ? '#ff4d4d' : 'white';
-
-        // --- XAVFSIZLIK: Faqat video egasiga o'chirish tugmasini ko'rsatish ---
-        const isOwner = currentUserId && data.userId === currentUserId;
-        const deleteButtonHtml = isOwner ? `
-            <button class="action-btn delete-btn" onclick="deleteReel('${docId}')">
-                <i class="fas fa-trash"></i>
-            </button>
-        ` : '';
-
-        const reelItem = document.createElement('div');
-        reelItem.className = 'snap-reel-item';
-        reelItem.setAttribute('id', `reel-item-${docId}`);
-        
-        reelItem.innerHTML = `
-            <video src="${cleanURL}" loop playsinline disablepictureinpicture class="reel-video-element" style="width:100%;height:100%;object-fit:cover;"></video>
-            
+window.viewFullReel = function (_data, docId) {
+    const viewer = $('video-viewer-modal'), cont = $('reels-snap-container');
+    if (!viewer || !cont) return;
+    viewer.style.display = 'flex'; document.body.style.overflow = 'hidden';
+    cont.innerHTML = reelsCache.map(r => {
+        const liked = r.likes?.includes(me?.uid), owner = r.userId === me?.uid;
+        return `<div class="snap-reel-item" id="reel-item-${r.id}">
+            <video src="${esc(safeUrl(r.videoURL))}" loop playsinline class="reel-video-element"></video>
             <div class="insta-sidebar">
-                <button class="action-btn" onclick="likeReel('${docId}', '${data.userId || ''}')">
-                    <i class="${heartClass}" id="like-heart-${docId}" style="color: ${heartColor};"></i>
-                    <span>${data.likes?.length || 0}</span>
-                </button>
-                <button class="action-btn" onclick="openComments('${docId}')">
-                    <i class="fas fa-comment"></i>
-                </button>
-                <button class="action-btn" onclick="shareReelBtn('${docId}')">
-                    <i class="fas fa-paper-plane"></i>
-                </button>
-                <button class="action-btn"><i class="fas fa-ellipsis-h"></i></button>
-                
-                ${deleteButtonHtml}
+                <button class="action-btn ${liked ? 'liked' : ''}" data-act="likeReel" data-id="${r.id}" data-uid="${esc(r.userId)}"><i class="${liked ? 'fas' : 'far'} fa-heart"></i><span>${r.likes?.length || 0}</span></button>
+                ${r.commentsEnabled === false ? '' : `<button class="action-btn" data-act="reelComments" data-id="${r.id}"><i class="fas fa-comment"></i></button>`}
+                <button class="action-btn" data-act="shareReel" data-id="${r.id}"><i class="fas fa-paper-plane"></i></button>
+                ${owner ? `<button class="action-btn" data-act="delReel" data-id="${r.id}"><i class="fas fa-trash"></i></button>` : ''}
             </div>
-
             <div class="insta-bottom-info">
                 <div class="reel-user-info">
-                    <img src="${data.userAvatar || 'profil-rasm.jpg'}" class="reel-avatar" alt="User">
-                    <span class="reel-username">@${data.userName || 'foydalanuvchi'}</span>
-                    <button class="reel-follow-btn">Follow</button>
+                    <img src="${esc(avatarOf(r.userAvatar, r.userName))}" data-name="${esc(r.userName)}" class="reel-avatar" alt="" data-act="profile" data-uid="${esc(r.userId)}">
+                    <span class="reel-username" data-act="profile" data-uid="${esc(r.userId)}">@${esc(r.userName || 'foydalanuvchi')}</span>
+                    ${owner ? '' : `<button class="reel-follow-btn" data-act="follow" data-uid="${esc(r.userId)}">Obuna</button>`}
                 </div>
-                <div class="reel-caption">
-                    ${data.caption || 'Tavsif mavjud emas.'}
-                </div>
-            </div>
-        `;
-        container.appendChild(reelItem);
-    });
-
-    // ========================================================
-    // 2. AVTOMATIK PLAY/PAUSE MEXANIZMI
-    // ========================================================
-    const allVideos = container.querySelectorAll('.reel-video-element');
-    
-    const reelObserver = new IntersectionObserver((entries) => {
-        entries.forEach(entry => {
-            const video = entry.target;
-            
-            if (entry.isIntersecting || entry.intersectionRatio > 0.5) {
-                allVideos.forEach(v => {
-                    if (v !== video) {
-                        v.pause();
-                        v.currentTime = 0; 
-                    }
-                });
-                video.play().catch(err => console.log("Avto-pley bloklandi:", err));
-            } else {
-                video.pause();
-            }
-        });
-    }, {
-        threshold: [0.2, 0.5, 0.8]
-    });
-
-    allVideos.forEach(v => reelObserver.observe(v));
+                <div class="reel-caption">${richText(r.caption || '')}</div>
+            </div></div>`;
+    }).join('');
+    reelObserver?.disconnect();
+    const vids = cont.querySelectorAll('.reel-video-element');
+    reelObserver = new IntersectionObserver(es => es.forEach(en => {
+        const v = en.target;
+        if (en.isIntersecting && en.intersectionRatio >= 0.6) { vids.forEach(o => { if (o !== v) o.pause(); }); v.play().catch(() => { }); }
+        else v.pause();
+    }), { threshold: [0.6] });
+    vids.forEach(v => reelObserver.observe(v));
+    const target = $(`reel-item-${docId}`);
+    if (target) cont.scrollTop = target.offsetTop;
+    syncFollowButtons();
 };
-
-// ============================================================
-// 3. AVTOMATIK UPLOAD MANTIQI (YANGI QO'SHILDI)
-// ============================================================
-document.addEventListener('click', async (e) => {
-    // Agar sening skrinshotingdagi "Ulashish" tugmasi bosilsa
-    if (e.target && e.target.tagName === 'BUTTON' && e.target.innerText.includes('Ulashish')) {
-        
-        const ulashishBtn = e.target;
-        
-        // Modal ichidagi elementlarni avtomatik qidirib topamiz
-        const fileInput = document.querySelector('input[type="file"]') || document.getElementById('reel-video-input');
-        const captionInput = document.querySelector('.modal-body textarea') || document.querySelector('textarea');
-        
-        // Skrinshotingdagi "0% yuklandi..." yozuvini yangilash uchun div
-        const progressDiv = document.querySelector('.modal-body div[style*="padding"]') || 
-                            Array.from(document.querySelectorAll('div')).find(el => el.innerText.includes('yuklandi'));
-
-        if (!fileInput || fileInput.files.length === 0) {
-            alert("Iltimos, avval video faylni yuklang yoki tanlang!");
-            return;
-        }
-
-        const file = fileInput.files[0];
-        const caption = captionInput ? captionInput.value : '';
-
-        try {
-            // Tugmani bloklaymiz va foydalanuvchiga jarayonni ko'rsatamiz
-            ulashishBtn.disabled = true;
-            if (progressDiv) progressDiv.innerText = "Supabase'ga yuklanyapti...";
-
-            // 1. Unikal fayl nomi yaratish
-            const fileExt = file.name.split('.').pop();
-            const fileName = `${Date.now()}-${Math.random().toString(36).substring(2, 7)}.${fileExt}`;
-
-            // 2. Supabase Storage 'videos' bucket-iga faylni yuklash
-            const { data: uploadData, error: uploadError } = await supabase
-                .storage
-                .from('videos')
-                .upload(fileName, file, {
-                    cacheControl: '3600',
-                    upsert: false
-                });
-
-            if (uploadError) throw uploadError;
-
-            // 3. Supabase'dan toza, ochiq (Public) URL manzilini olish
-            const { data: urlData } = supabase
-                .storage
-                .from('videos')
-                .getPublicUrl(fileName);
-
-            const cleanVideoURL = urlData.publicUrl;
-
-            // 4. Firestore-ga yangi post ma'lumotlarini toza link bilan yozish
-            const currentUser = auth.currentUser;
-            
-            await addDoc(collection(db, 'reels'), {
-                userId: currentUser ? currentUser.uid : 'anonim_user',
-                userName: currentUser ? (currentUser.displayName || currentUser.email.split('@')[0]) : 'foydalanuvchi',
-                userAvatar: currentUser ? (currentUser.photoURL || 'profil-rasm.jpg') : 'profil-rasm.jpg',
-                videoURL: cleanVideoURL, // <-- Mana shu yerga Supabase linki ketadi!
-                caption: caption,
-                likes: [],
-                createdAt: serverTimestamp() // Firebase Timestamp
-            });
-
-            if (progressDiv) progressDiv.innerText = "100% yuklandi!";
-            alert("Reel muvaffaqiyatli ulashildi!");
-
-            // Modal oynasini yopish (X tugmasini avtomatik bosish orqali)
-            const closeBtn = document.querySelector('button[class*="close"]') || document.querySelector('.modal-header button');
-            if (closeBtn) closeBtn.click();
-
-            // Gridni yangitdan yuklash
-            if (typeof window.loadReels === 'function') {
-                window.loadReels();
-            }
-
-        } catch (err) {
-            console.error("Yuklashda xatolik:", err);
-            alert("Yuklab bo'lmadi: " + err.message);
-            if (progressDiv) progressDiv.innerText = "Yuklashda xato bo'ldi!";
-        } finally {
-            ulashishBtn.disabled = false;
-        }
-    }
-});
-
-
-window.likeReel = async function(docId) {
+window.closeVideoViewer = function () {
+    const v = $('video-viewer-modal');
+    if (!v || v.style.display === 'none') return;
+    v.style.display = 'none'; document.body.style.overflow = '';
+    reelObserver?.disconnect();
+    document.querySelectorAll('.reel-video-element').forEach(x => { x.pause(); x.removeAttribute('src'); });
+    window.closeReelComments?.();
+};
+ACT.likeReel = async (el) => {
+    if (!me) return showToast('Avval tizimga kiring!', 'error');
+    const id = el.dataset.id, was = el.classList.contains('liked');
+    const r = reelsCache.find(x => x.id === id);
+    el.classList.toggle('liked', !was);
+    el.querySelector('i').className = `${was ? 'far' : 'fas'} fa-heart`;
+    const sp = el.querySelector('span'); sp.textContent = Math.max(0, (parseInt(sp.textContent, 10) || 0) + (was ? -1 : 1));
     try {
-        // 1. Tizimga kirgan foydalanuvchini tekshiramiz
-        const user = auth.currentUser; 
-        if (!user) {
-            alert("Like bosish uchun avval tizimga kiring!");
-            return;
-        }
-
-        const userId = user.uid; // Foydalanuvchi ID-si
-        const reelRef = doc(db, 'reels', docId); // Firestore-dagi hujjat manzili
-
-        // 2. DOM elementlarini topamiz (yurakcha va soni turgan joy)
-        const heartIcon = document.getElementById(`like-heart-${docId}`);
-        const countSpan = heartIcon?.nextElementSibling; // <i id="like-heart..."></i> dan keyingi <span>
-
-        if (!heartIcon) return;
-
-        // 3. UI-ni darhol o'zgartiramiz (Foydalanuvchiga qotishlarsiz tez ishlagandek ko'rinishi uchun)
-        let currentLikesCount = parseInt(countSpan.innerText) || 0;
-        
-        // Agar foydalanuvchi allaqachon like bosgan bo'lsa (yurakcha qizil bo'lsa)
-        if (heartIcon.classList.contains('fas') && heartIcon.style.color === 'rgb(255, 77, 77)') {
-            // Likenining qizilligini olib tashlaymiz
-            heartIcon.className = 'far fa-heart'; // Ichini bo'sh qilamiz
-            heartIcon.style.color = 'white';
-            if (currentLikesCount > 0) countSpan.innerText = currentLikesCount - 1;
-
-            // Firebase-dan foydalanuvchi ID-sini o'chiramiz
-            await updateDoc(reelRef, {
-                likes: arrayRemove(userId)
-            });
-            console.log("Like olib tashlandi!");
-
-        } else {
-            // Agar birinchi marta bosayotgan bo'lsa (yurakchani qizil qilamiz)
-            heartIcon.className = 'fas fa-heart'; // Ichini to'ldiramiz
-            heartIcon.style.color = '#ff4d4d'; // Qizil rang
-            countSpan.innerText = currentLikesCount + 1;
-
-            // Firebase-ga foydalanuvchi ID-sini qo'shamiz
-            await updateDoc(reelRef, {
-                likes: arrayUnion(userId)
-            });
-            console.log("Like muvaffaqiyatli qo'shildi!");
-        }
-
-    } catch (error) {
-        console.error("Like bosishda xatolik yuz berdi:", error);
-        alert("Like amali bajarilmadi, internetni tekshiring!");
-    }
+        await updateDoc(doc(db, 'reels', id), { likes: was ? arrayRemove(me.uid) : arrayUnion(me.uid) });
+        if (r) r.likes = was ? (r.likes || []).filter(x => x !== me.uid) : [...(r.likes || []), me.uid];
+        if (!was) sendNotification(el.dataset.uid, 'like', 'Reels videongiz', {});
+    } catch (e) { showToast('Like bosilmadi', 'error'); el.classList.toggle('liked', was); }
 };
-
-
-window.deleteReel = async function(docId) {
+window.likeReel = (id) => ACT.likeReel(document.querySelector(`[data-act="likeReel"][data-id="${id}"]`) || { dataset: { id }, classList: { contains: () => false, toggle() { } }, querySelector: () => ({ className: '', textContent: '0' }) });
+ACT.shareReel = async (el) => {
+    const r = reelsCache.find(x => x.id === el.dataset.id); if (!r) return;
     try {
-        const user = auth.currentUser;
-        if (!user) {
-            alert("Videoni o'chirish uchun tizimga kiring!");
-            return;
-        }
+        if (navigator.share) await navigator.share({ title: 'RIVION Reel', text: r.caption || '', url: r.videoURL });
+        else { await navigator.clipboard.writeText(r.videoURL); showToast('Video havolasi nusxalandi', 'success'); }
+    } catch { }
+};
+window.shareReelBtn = (id) => ACT.shareReel({ dataset: { id } });
+ACT.delReel = async (el) => {
+    const id = el.dataset.id, r = reelsCache.find(x => x.id === id);
+    if (!r || r.userId !== me?.uid) return showToast("Faqat o'z videongizni o'chira olasiz", 'error');
+    if (!confirm("Bu videoni butunlay o'chirasizmi?")) return;
+    try {
+        await deleteDoc(doc(db, 'reels', id));
+        const path = supabasePathFromUrl(r.videoURL);
+        if (path) supabase.storage.from('videos').remove([path]).catch(() => { });
+        reelsCache = reelsCache.filter(x => x.id !== id);
+        $(`reel-item-${id}`)?.remove();
+        showToast("Video o'chirildi", 'success');
+        if (!reelsCache.length) window.closeVideoViewer();
+        window.loadReels();
+    } catch (e) { console.error(e); showToast("O'chirib bo'lmadi", 'error'); }
+};
+window.deleteReel = (id) => ACT.delReel({ dataset: { id } });
 
-        // 1. Foydalanuvchidan o'chirishni tasdiqlashini so'raymiz (Adashib bosib yuborgan bo'lsa)
-        const confirmDelete = confirm("Haqiqatan ham ushbu videoni butunlay o'chirib tashlamoqchimisiz?");
-        if (!confirmDelete) return;
-
-        // 2. Firestore-dan videoning ma'lumotlarini tekshirish uchun olamiz
-        const reelRef = doc(db, 'reels', docId);
-        const reelSnap = await getDoc(reelRef);
-
-        if (!reelSnap.exists()) {
-            alert("Video topilmadi yoki allaqachon o'chirilgan.");
-            return;
-        }
-
-        const reelData = reelSnap.data();
-
-        // 3. Xavfsizlik tekshiruvi: Haqiqatan ham joriy foydalanuvchi video egasimi?
-        if (reelData.userId !== user.uid) {
-            alert("Siz faqat o'zingiz yuklagan videolarni o'chira olasiz!");
-            return;
-        }
-
-        // 4. Firestore (baza)dan hujjatni butunlay o'chiramiz
-        await deleteDoc(reelRef);
-        console.log("Firestore-dan video o'chirildi.");
-
-        // 5. UI-ni yangilash: O'chirilgan videoni ekrandan silliq yo'qotamiz
-        const reelDOMElement = document.getElementById(`reel-item-${docId}`);
-        if (reelDOMElement) {
-            // Animatsiya bilan yo'qolishi uchun chiroyli effekt beramiz
-            reelDOMElement.style.transition = "all 0.4s ease";
-            reelDOMElement.style.opacity = "0";
-            reelDOMElement.style.transform = "scale(0.9)";
-            
-            setTimeout(() => {
-                reelDOMElement.remove(); // DOM'dan (ekrandan) butunlay o'chirish
-                
-                // Agar o'chirilgan video oxirgisi bo'lsa va konteyner bo'shab qolsa
-                const container = document.getElementById('reels-snap-container');
-                if (container && container.children.length === 0) {
-                    container.innerHTML = `<p style="color:white;text-align:center;padding:20px;">Videolar topilmadi.</p>`;
-                }
-            }, 400);
-        }
-
-        alert("Video muvaffaqiyatli o'chirildi!");
-
-    } catch (error) {
-        console.error("Videoni o'chirishda xatolik:", error);
-        alert("O'chirish imkoni bo'lmadi. Internetni tekshirib qayta urinib ko'ring.");
+// ---- Reel izohlari ----
+let reelCommentsId = null;
+ACT.reelComments = (el) => window.openComments(el.dataset.id);
+window.openComments = (reelId) => {
+    let p = $('reel-comments-panel');
+    if (!p) {
+        p = document.createElement('div'); p.id = 'reel-comments-panel'; p.className = 'reel-comments-panel';
+        p.innerHTML = `<div class="rc-head"><b>Izohlar</b><button data-act="closeReelComments" aria-label="Yopish"><i class="fas fa-times"></i></button></div>
+            <div class="rc-list" id="rc-list"></div>
+            <div class="rc-input"><input type="text" id="rc-input" placeholder="Izoh yozing..." maxlength="300" autocomplete="off"><button data-act="sendReelComment"><i class="fas fa-paper-plane"></i></button></div>`;
+        $('video-viewer-modal').appendChild(p);
+        $('rc-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') ACT.sendReelComment(); });
     }
+    reelCommentsId = reelId; p.classList.add('open');
+    const col = collection(db, 'reels', reelId, 'comments');
+    const render = (docs) => {
+        const arr = docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (toMs(a.createdAt) || Date.now()) - (toMs(b.createdAt) || Date.now()));
+        $('rc-list').innerHTML = arr.length ? arr.map(c => `<div class="rc-item"><img src="${esc(avatarOf(c.userPhoto, c.userName))}" data-name="${esc(c.userName)}" alt=""><div><b>${esc(c.userName || 'User')}</b> ${esc(c.text)}<small>${formatTimeAgo(toMs(c.createdAt))}${c.uid === me?.uid ? ` · <a data-act="delReelComment" data-id="${c.id}">O'chirish</a>` : ''}</small></div></div>`).join('') : '<p class="muted-note">Hali izoh yo\'q</p>';
+    };
+    listen('reelComments', query(col, orderBy('createdAt', 'asc')), col, render);
 };
-
-
-
-// ==========================================
-// 3. REELNI TO‘LIQ EKRANDA OCHISH VA SCROLL QILISH
-// ==========================================
-window.viewFullReel = function(data, docId) {
-    const viewer = document.getElementById('video-viewer-modal');
-    if (!viewer) return;
-
-    // 1. Modalni ochamiz
-    viewer.style.display = 'flex';
-
-    // 2. Videolarni modal konteyneriga chizib olamiz
-    window.openReelsFeed(window.allReelsCache, docId);
-
-    // 3. ID bo'yicha elementni topish va scroll qilish (Kutish funksiyasi bilan)
-    const targetId = `reel-item-${docId}`;
-    
-    let attempts = 0;
-    const scrollInterval = setInterval(() => {
-        const targetReel = document.getElementById(targetId);
-        attempts++;
-
-        if (targetReel) {
-            clearInterval(scrollInterval);
-            // Element topildi, scroll qilamiz
-            targetReel.scrollIntoView({ behavior: 'instant', block: 'start' });
-            
-            // Scroll qilingan videoni darhol ijro etish
-            const video = targetReel.querySelector('.reel-video-element');
-            if (video) video.play().catch(e => console.log("Avtoreplay taqiqlandi:", e));
-            
-        } else if (attempts >= 10) {
-            clearInterval(scrollInterval);
-            console.error("Xatolik: HTML elementi baribir topilmadi ->", targetId);
-        }
-    }, 50); // Har 50ms da tekshiradi (Jami 0.5 soniya imkoniyat)
+window.closeReelComments = () => { $('reel-comments-panel')?.classList.remove('open'); L.off('reelComments'); reelCommentsId = null; };
+ACT.closeReelComments = window.closeReelComments;
+ACT.sendReelComment = async () => {
+    const i = $('rc-input'), text = i.value.trim();
+    if (!text || !reelCommentsId || !me) return;
+    i.value = '';
+    try { await addDoc(collection(db, 'reels', reelCommentsId, 'comments'), { text, uid: me.uid, userName: myName(), userPhoto: myPhoto().startsWith('data:') ? '' : myPhoto(), createdAt: serverTimestamp() }); }
+    catch (e) { i.value = text; showToast('Izoh yuborilmadi', 'error'); }
 };
+ACT.delReelComment = (el) => deleteDoc(doc(db, 'reels', reelCommentsId, 'comments', el.dataset.id)).catch(() => showToast("O'chirib bo'lmadi", 'error'));
 
-// ==========================================
-// 4. MODALNI YOPISH
-// ==========================================
-window.closeVideoViewer = function() {
-     const viewer = document.getElementById('video-viewer-modal');
-    if (viewer) viewer.style.display = 'none';
-
-    // Modal ichidagi barcha videolarni to'xtatish
-    const playingVideos = document.querySelectorAll('.reel-video-element');
-    playingVideos.forEach(v => v.pause());
-};
-
-// ==========================================
-// 5. YANGI REEL MODAL NAZORATI
-// ==========================================
-window.openAddReelModal  = () => { 
-    const m = document.getElementById('add-reel-modal'); 
-    if (m) m.style.display = 'flex'; 
-};
-
+// ---- Reel yuklash ----
+window.openAddReelModal = () => { const m = $('add-reel-modal'); if (m) m.style.display = 'flex'; };
 window.closeAddReelModal = () => {
-    const m = document.getElementById('add-reel-modal');
-    if (!m) return;
-    m.style.display = 'none';
-    const prev = document.getElementById('reel-preview');
-    const cont = document.getElementById('video-preview-container');
-    const ph   = document.getElementById('upload-placeholder');
-    if (prev) { prev.src = ''; prev.pause?.(); }
-    if (cont) cont.style.display = 'none';
-    if (ph)   ph.style.display   = 'flex';
+    const m = $('add-reel-modal'); if (!m || m.style.display === 'none') return;
+    m.style.display = 'none'; selectedReelFile = null;
+    const prev = $('reel-preview'); if (prev) { prev.pause?.(); prev.removeAttribute('src'); }
+    if ($('video-preview-container')) $('video-preview-container').style.display = 'none';
+    if ($('upload-placeholder')) $('upload-placeholder').style.display = '';
+    if ($('upload-progress-container')) $('upload-progress-container').style.display = 'none';
+    if ($('reel-caption')) $('reel-caption').value = ''; if ($('reelCaptionCount')) $('reelCaptionCount').textContent = '0';
+    if ($('reel-file-input')) $('reel-file-input').value = '';
 };
- 
+window.handleReelFile = (event) => {
+    const f = event.target.files[0];
+    if (!f) return;
+    if (!f.type.startsWith('video/')) return showToast('Faqat video fayl tanlang', 'error');
+    if (f.size > 100 * 1024 * 1024) return showToast("Video o'lchami 100MB dan oshmasligi kerak", 'error');
+    selectedReelFile = f;
+    const prev = $('reel-preview');
+    prev.src = URL.createObjectURL(f);
+    $('upload-placeholder').style.display = 'none'; $('video-preview-container').style.display = 'block';
+    prev.play().catch(() => { });
+};
+let sharingReel = false;
+window.shareReel = async () => {
+    if (!me || sharingReel) return;
+    if (!selectedReelFile) return showToast('Avval video tanlang', 'error');
+    sharingReel = true;
+    const btn = $('share-btn'); if (btn) btn.disabled = true;
+    const pc = $('upload-progress-container'), pf = $('upload-progress-fill'), pt = $('progress-text');
+    const step = (t, w) => { if (pc) pc.style.display = 'block'; if (pf) pf.style.width = w + '%'; if (pt) pt.textContent = t; };
+    try {
+        step('Boshlanmoqda...', 10);
+        const { url } = await uploadVideo(selectedReelFile, step);
+        step('Saqlanmoqda...', 92);
+        await addDoc(collection(db, 'reels'), {
+            userId: me.uid, userName: myName(), userAvatar: myPhoto().startsWith('data:') ? '' : myPhoto(),
+            videoURL: url, caption: ($('reel-caption')?.value || '').trim(), commentsEnabled: reelOpts.comments,
+            likes: [], createdAt: serverTimestamp()
+        });
+        step('Tayyor!', 100);
+        showToast('Reel ulashildi', 'success');
+        window.closeAddReelModal();
+        window.showSection('reels');
+    } catch (err) { console.error(err); showToast('Yuklab bo\'lmadi: ' + (err.message || 'xatolik'), 'error'); if (pc) pc.style.display = 'none'; }
+    finally { sharingReel = false; if (btn) btn.disabled = false; }
+};
+document.querySelectorAll('.toggle-switch').forEach(t => t.addEventListener('click', (e) => {
+    e.preventDefault(); t.classList.toggle('active');
+    if (t.dataset.option === 'comments') reelOpts.comments = t.classList.contains('active');
+}));
+$('reel-caption')?.addEventListener('input', (e) => { const c = $('reelCaptionCount'); if (c) c.textContent = e.target.value.length; });
+
 // ============================================================
-// STORIES
+// STORY
 // ============================================================
-window.openAddStory  = () => { const m = document.getElementById('add-story-modal'); if (m) m.style.display = 'flex'; };
-window.closeAddStory = () => { const m = document.getElementById('add-story-modal'); if (m) m.style.display = 'none'; };
-
-document.querySelectorAll('.story-type').forEach(btn => {
-    btn.addEventListener('click', () => {
-        document.querySelectorAll('.story-type').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-        const type = btn.getAttribute('data-type');
-        const photoArea = document.getElementById('storyPhotoArea');
-        const textArea  = document.getElementById('storyTextArea');
-        if (photoArea) photoArea.style.display = type === 'text' ? 'none' : 'block';
-        if (textArea)  textArea.style.display  = type === 'text' ? 'block' : 'none';
-    });
+let storyType = 'photo', storyImage = null, storyVideoFile = null, storyBg = '#1a1a2e';
+let storyGroups = [], storyView = { g: 0, i: 0, timer: null };
+window.openAddStory = () => { const m = $('add-story-modal'); if (m) m.style.display = 'flex'; };
+window.closeAddStory = () => {
+    const m = $('add-story-modal'); if (!m) return; m.style.display = 'none';
+    storyImage = null; storyVideoFile = null;
+    ['storyPreviewWrap', 'storyVideoPreviewWrap'].forEach(id => { const e = $(id); if (e) { e.style.display = 'none'; e.innerHTML = ''; } });
+    if ($('storyTextContent')) $('storyTextContent').value = '';
+};
+document.querySelectorAll('.story-type').forEach(btn => btn.addEventListener('click', () => {
+    document.querySelectorAll('.story-type').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active'); storyType = btn.dataset.type;
+    $('storyPhotoArea').style.display = storyType === 'photo' ? 'block' : 'none';
+    $('storyTextArea').style.display = storyType === 'text' ? 'block' : 'none';
+    $('storyVideoArea').style.display = storyType === 'video' ? 'block' : 'none';
+}));
+document.querySelectorAll('.story-bg-color').forEach(c => c.addEventListener('click', () => {
+    document.querySelectorAll('.story-bg-color').forEach(x => x.classList.remove('active'));
+    c.classList.add('active'); storyBg = c.dataset.bg;
+    const ta = $('storyTextContent'); if (ta) ta.style.background = storyBg;
+}));
+$('storyFileInput')?.addEventListener('change', async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+        storyImage = await compressImage(f, 1080, 0.82, 700000);
+        const w = $('storyPreviewWrap'); w.style.display = 'block'; w.innerHTML = `<img src="${storyImage}" alt="Preview">`;
+    } catch (err) { showToast(err.message, 'error'); }
 });
-
-document.getElementById('storyFileInput')?.addEventListener('change', (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-        const wrap = document.getElementById('storyPreviewWrap');
-        if (wrap) {
-            wrap.style.display = 'block';
-            wrap.innerHTML = `<img src="${ev.target.result}" style="width:100%;border-radius:12px;max-height:300px;object-fit:cover;">`;
-        }
-    };
-    reader.readAsDataURL(file);
+$('storyVideoInput')?.addEventListener('change', (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    if (!f.type.startsWith('video/') || f.size > 50 * 1024 * 1024) return showToast('Video (50MB gacha) tanlang', 'error');
+    storyVideoFile = f;
+    const w = $('storyVideoPreviewWrap'); w.style.display = 'block'; w.innerHTML = `<video src="${URL.createObjectURL(f)}" controls muted></video>`;
 });
-
+let publishingStory = false;
 window.publishStory = async () => {
-    if (!currentUser) return;
+    if (!me || publishingStory) return;
+    const text = ($('storyTextContent')?.value || '').trim();
+    if (storyType === 'photo' && !storyImage) return showToast('Rasm tanlang', 'error');
+    if (storyType === 'text' && !text) return showToast('Matn kiriting', 'error');
+    if (storyType === 'video' && !storyVideoFile) return showToast('Video tanlang', 'error');
+    publishingStory = true; showToast('Story yuklanmoqda...', 'info');
     try {
-        const textContent = document.getElementById('storyTextContent')?.value;
-        const previewImg  = document.querySelector('#storyPreviewWrap img');
-        await addDoc(collection(db, 'stories'), {
-            uid:       currentUser.uid,
-            userName:  currentUser.displayName || 'Foydalanuvchi',
-            userPhoto: currentUser.photoURL    || '',
-            imageURL:  previewImg?.src || null,
-            text:      textContent    || null,
-            createdAt: serverTimestamp(),
-            expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000)
-        });
-        window.closeAddStory();
-        showToast('Story ulashildi! 🌟', 'success');
-        loadStories();
-    } catch (e) { console.error(e); }
+        const data = {
+            uid: me.uid, userName: myName(), userPhoto: myPhoto(), type: storyType,
+            imageURL: storyType === 'photo' ? storyImage : null, videoURL: null,
+            text: storyType === 'text' ? text : null, bg: storyType === 'text' ? storyBg : null,
+            createdAt: serverTimestamp(), expiresAt: new Date(Date.now() + 86400000)
+        };
+        if (storyType === 'video') data.videoURL = (await uploadVideo(storyVideoFile)).url;
+        await addDoc(collection(db, 'stories'), data);
+        window.closeAddStory(); showToast('Story ulashildi', 'success'); loadStories();
+    } catch (e) { console.error(e); showToast('Story yuborilmadi: ' + (e.message || ''), 'error'); }
+    finally { publishingStory = false; }
 };
-
-function loadStories() {
+async function loadStories() {
     const scroll = document.querySelector('#storiesContainer .stories-scroll');
-    if (!scroll) return;
-
-     scroll.querySelectorAll('.story-item:not(.add-story)').forEach(el => el.remove());
-
-    // 24 soat oldingi vaqtni hisoblaymiz
-    const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
-
-    // Bazadan faqat oxirgi 24 soatda yaratilgan storylarni so'raymiz (where qo'shildi)
-    const q = query(
-        collection(db, 'stories'), 
-        where('createdAt', '>=', twentyFourHoursAgo), // FAQAT 24 SOATLIKLAR
-        orderBy('createdAt', 'desc'), 
-        limit(20)
-    );
-
-    getDocs(q).then(snap => {
-        snap.forEach(docSnap => {
-            const data = docSnap.data();
-            const item = document.createElement('div');
-            item.className = 'story-item';
-            const img = data.userPhoto || getFallbackAvatar(data.userName);
-            item.innerHTML = `
-                <div class="story-avatar-wrap">
-                    <img src="${img}" data-name="${data.userName || 'Story'}"
-                         style="width:56px;height:56px;border-radius:50%;object-fit:cover;border:2.5px solid var(--accent);">
-                </div>
-                <span>${escapeHTML((data.userName || 'Story').split(' ')[0])}</span>`;
-            item.onclick = () => openStoryViewer(data);
-            scroll.appendChild(item);
+    if (!scroll || !me) return;
+    try {
+        const since = new Date(Date.now() - 86400000);
+        let docs;
+        try { docs = (await getDocs(query(collection(db, 'stories'), where('createdAt', '>=', since), orderBy('createdAt', 'desc'), limit(60)))).docs; }
+        catch { docs = (await getDocs(query(collection(db, 'stories'), limit(80)))).docs; }
+        const items = docs.map(d => ({ id: d.id, ...d.data() })).filter(s => toMs(s.createdAt) > since.getTime()).sort((a, b) => toMs(a.createdAt) - toMs(b.createdAt));
+        const map = new Map();
+        items.forEach(s => { if (!map.has(s.uid)) map.set(s.uid, { uid: s.uid, name: s.userName, photo: s.userPhoto, items: [] }); map.get(s.uid).items.push(s); });
+        storyGroups = [...map.values()].sort((a, b) => (a.uid === me.uid ? -1 : b.uid === me.uid ? 1 : toMs(b.items.at(-1).createdAt) - toMs(a.items.at(-1).createdAt)));
+        scroll.querySelectorAll('.story-item:not(.add-story)').forEach(e => e.remove());
+        storyGroups.forEach((g, i) => {
+            const el = document.createElement('div'); el.className = 'story-item'; el.dataset.act = 'openStory'; el.dataset.g = i;
+            el.innerHTML = `<div class="story-avatar-wrap"><img src="${esc(avatarOf(g.photo, g.name))}" data-name="${esc(g.name)}" alt=""></div><span>${g.uid === me.uid ? 'Sizning' : esc((g.name || 'Story').split(' ')[0])}</span>`;
+            scroll.appendChild(el);
         });
-    }).catch(console.error);
+    } catch (e) { console.warn('stories', e.code || e.message); }
 }
-
-function openStoryViewer(story) {
-    const modal = document.getElementById('story-viewer-modal');
-    if (!modal) return;
-    setSafeImage(document.getElementById('storyViewerAvatar'), story.userPhoto, story.userName);
-    const nameEl = document.getElementById('storyViewerName');
-    const timeEl = document.getElementById('storyViewerTime');
-    if (nameEl) nameEl.textContent = story.userName || 'Foydalanuvchi';
-    if (timeEl) timeEl.textContent = story.createdAt ? formatTimeAgo(story.createdAt.toDate()) : '';
-
-    const content = document.getElementById('storyViewerContent');
-    if (content) {
-        content.innerHTML = story.imageURL
-            ? `<img src="${story.imageURL}" style="width:100%;height:100%;object-fit:cover;">`
-            : `<div style="display:flex;align-items:center;justify-content:center;height:100%;font-size:1.4rem;padding:24px;text-align:center;color:#fff;">${escapeHTML(story.text || '')}</div>`;
-    }
+ACT.openStory = (el) => { storyView = { g: +el.dataset.g, i: 0, timer: null }; showStory(); };
+function showStory() {
+    clearTimeout(storyView.timer);
+    const g = storyGroups[storyView.g]; if (!g) return window.closeStoryViewer();
+    const s = g.items[storyView.i]; if (!s) return nextGroup();
+    const modal = $('story-viewer-modal'), content = $('storyViewerContent');
+    setSafeImage($('storyViewerAvatar'), g.photo, g.name);
+    $('storyViewerName').textContent = g.name || 'Foydalanuvchi';
+    $('storyViewerTime').textContent = formatTimeAgo(toMs(s.createdAt));
+    $('storyProgressBars').innerHTML = g.items.map((_, k) => `<span class="${k < storyView.i ? 'done' : k === storyView.i ? 'active' : ''}"><i></i></span>`).join('');
+    let dur = 5000;
+    if (s.type === 'video' && safeUrl(s.videoURL)) {
+        content.innerHTML = `<video src="${esc(safeUrl(s.videoURL))}" autoplay playsinline class="story-media"></video>`;
+        const v = content.querySelector('video'); v.onended = nextStory; v.onloadedmetadata = () => { clearTimeout(storyView.timer); storyView.timer = setTimeout(nextStory, (v.duration || 10) * 1000 + 300); };
+        dur = 30000;
+    } else if (safeUrl(s.imageURL)) content.innerHTML = `<img src="${esc(safeUrl(s.imageURL))}" class="story-media" alt="">`;
+    else { content.innerHTML = `<div class="story-text-slide" style="background:${/^[#a-z0-9(),.% -]+$/i.test(s.bg || '') ? s.bg : '#1a1a2e'}">${esc(s.text || '')}</div>`; }
+    const bar = $('storyProgressBars').children[storyView.i]?.querySelector('i');
+    if (bar) { bar.style.transition = 'none'; bar.style.width = '0'; void bar.offsetWidth; bar.style.transition = `width ${dur}ms linear`; bar.style.width = '100%'; }
+    storyView.timer = setTimeout(nextStory, dur);
     modal.style.display = 'flex';
+    // o'z storyingiz uchun o'chirish tugmasi
+    let del = $('storyDelBtn');
+    if (g.uid === me.uid) {
+        if (!del) { del = document.createElement('button'); del.id = 'storyDelBtn'; del.className = 'story-close-btn'; del.dataset.act = 'delStory'; del.innerHTML = '<i class="fas fa-trash"></i>'; $('storyViewerTime').parentElement.after(del); }
+        del.style.display = '';
+    } else if (del) del.style.display = 'none';
+    $('storyReplyInput').parentElement.style.display = g.uid === me.uid ? 'none' : '';
 }
-
-window.closeStoryViewer = () => { const m = document.getElementById('story-viewer-modal'); if (m) m.style.display = 'none'; };
-window.prevStory = () => {};
-window.nextStory = () => {};
-window.sendStoryReply = () => {
-    const input = document.getElementById('storyReplyInput');
-    if (!input?.value.trim()) return;
-    showToast('Javob yuborildi!', 'success');
+function nextGroup() { storyView.g++; storyView.i = 0; storyView.g < storyGroups.length ? showStory() : window.closeStoryViewer(); }
+function nextStory() { const g = storyGroups[storyView.g]; if (g && storyView.i < g.items.length - 1) { storyView.i++; showStory(); } else nextGroup(); }
+window.nextStory = nextStory;
+window.prevStory = () => { if (storyView.i > 0) { storyView.i--; showStory(); } else if (storyView.g > 0) { storyView.g--; storyView.i = 0; showStory(); } else showStory(); };
+window.closeStoryViewer = () => { clearTimeout(storyView.timer); const m = $('story-viewer-modal'); if (m) m.style.display = 'none'; const c = $('storyViewerContent'); if (c) c.innerHTML = ''; };
+ACT.delStory = async () => {
+    const s = storyGroups[storyView.g]?.items[storyView.i];
+    if (!s || !confirm("Storyni o'chirasizmi?")) return;
+    try { await deleteDoc(doc(db, 'stories', s.id)); window.closeStoryViewer(); loadStories(); showToast("Story o'chirildi", 'success'); }
+    catch (e) { showToast("O'chirib bo'lmadi", 'error'); }
+};
+// Story javobi — chatga xabar sifatida yuboriladi
+window.sendStoryReply = async () => {
+    const input = $('storyReplyInput'), text = input?.value.trim(), g = storyGroups[storyView.g];
+    if (!text || !g || g.uid === me.uid) return;
     input.value = '';
+    const prev = { ...chat };
+    try {
+        const u = await getUser(g.uid);
+        Object.assign(chat, { peerId: g.uid, peerName: u?.displayName || g.name, peerPhoto: u?.photoURL || g.photo || '', chatId: getChatId(me.uid, g.uid) });
+        await sendChatPayload({ text: `↩ Story javobi: ${text}` });
+        showToast('Javob yuborildi', 'success');
+    } catch (e) { showToast('Javob yuborilmadi', 'error'); input.value = text; }
+    finally { Object.assign(chat, prev); }
 };
+$('storyReplyInput')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') window.sendStoryReply(); });
 
 // ============================================================
-// HAMJAMIYAT (DISCOVERY)
+// HAMJAMIYAT (Tanishuv / Guruhlar / Tadbirlar)
 // ============================================================
-window.openDiscoveryModal  = () => { const m = document.getElementById('discoveryModal'); if (m) m.style.display = 'flex'; };
-window.closeDiscoveryModal = () => { const m = document.getElementById('discoveryModal'); if (m) m.style.display = 'none'; };
-
-window.previewDiscoveryImage = (event) => {
-    const file = event.target.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-        const prev = document.getElementById('discoveryPreview');
-        const ph   = document.getElementById('uploadPlaceholder');
-        if (prev) { prev.src = ev.target.result; prev.style.display = 'block'; }
-        if (ph)   ph.style.display = 'none';
-    };
-    reader.readAsDataURL(file);
+let commTab = 'discovery';
+function loadCommunity() {
+    const feed = $('discovery-feed');
+    if (!feed || !me) return;
+    feed.innerHTML = '<div class="empty-state"><div class="loading-spinner"></div></div>';
+    if (commTab === 'groups') loadGroupsFeed(); else if (commTab === 'events') loadEventsFeed(); else loadDiscoveryFeed();
+    const btn = $('commCreateBtn');
+    if (btn) btn.innerHTML = `<i class="fas fa-plus"></i> ${commTab === 'groups' ? 'Guruh yaratish' : commTab === 'events' ? 'Tadbir yaratish' : "E'lon qo'yish"}`;
+}
+document.querySelectorAll('.feed-tabs .feed-tab[data-comm]').forEach(tab => tab.addEventListener('click', () => {
+    document.querySelectorAll('.feed-tabs .feed-tab').forEach(t => t.classList.remove('active'));
+    tab.classList.add('active'); commTab = tab.dataset.comm; loadCommunity();
+}));
+window.openCommunityCreate = () => {
+    if (commTab === 'groups') $('create-group-modal').style.display = 'flex';
+    else if (commTab === 'events') $('create-event-modal').style.display = 'flex';
+    else window.openDiscoveryModal();
 };
+const emptyBox = (icon, msg) => `<div class="empty-state"><div class="empty-icon"><i class="fas ${icon}"></i></div><p>${msg}</p></div>`;
 
-document.querySelectorAll('.disc-tag').forEach(tag => {
-    tag.addEventListener('click', () => {
-        document.querySelectorAll('.disc-tag').forEach(t => t.classList.remove('active'));
-        tag.classList.add('active');
-    });
-});
-
-let isUploadingDiscovery = false;
-
+// ---- Tanishuv ----
+window.openDiscoveryModal = () => { const m = $('discoveryModal'); if (m) m.style.display = 'flex'; };
+window.closeDiscoveryModal = () => { const m = $('discoveryModal'); if (m) m.style.display = 'none'; };
+let discImage = null;
+window.previewDiscoveryImage = async (event) => {
+    const f = event.target.files[0]; if (!f) return;
+    try {
+        discImage = await compressImage(f, 900, 0.8, 500000);
+        $('discoveryPreview').src = discImage; $('discoveryPreview').style.display = 'block'; $('uploadPlaceholder').style.display = 'none';
+    } catch (e) { showToast(e.message, 'error'); }
+};
+document.querySelectorAll('.disc-tag').forEach(t => t.addEventListener('click', () => { document.querySelectorAll('.disc-tag').forEach(x => x.classList.remove('active')); t.classList.add('active'); }));
+let uploadingDisc = false;
 window.uploadDiscoveryPost = async () => {
-    if (isUploadingDiscovery) return;
-
-    // 1. Yangi inputlardan qiymatlarni olamiz va bo'sh joylarni qirqamiz (trim)
-    const name         = document.getElementById('disc-name')?.value.trim();
-    const nickname     = document.getElementById('disc-nickname')?.value.trim();
-    const age          = document.getElementById('disc-age')?.value.trim();
-    const relationship = document.getElementById('disc-relationship')?.value;
-    const location     = document.getElementById('disc-location')?.value.trim();
-    const bio          = document.getElementById('discoveryBio')?.value.trim();
-
-    // 2. Majburiy maydonlarni tekshiramiz (Ism, Nikname va Tavsif bo'sh bo'lmasligi kerak)
-    if (!currentUser) return showToast('Tizimga kirishingiz kerak!', 'error');
-    if (!name || !nickname || !bio) {
-        return showToast('Iltimos, ism, nikname va tavsifni to\'ldiring!', 'error');
-    }
-
-    isUploadingDiscovery = true;
-    const publishBtn = document.getElementById('publishBtn');
-    if (publishBtn) { publishBtn.disabled = true; publishBtn.textContent = 'Yuklanmoqda...'; }
-
+    if (uploadingDisc || !me) return;
+    const v = (id) => ($(id)?.value || '').trim();
+    const name = v('disc-name'), nickname = v('disc-nickname'), bio = v('discoveryBio');
+    if (!name || !nickname || !bio) return showToast("Ism, nikname va tavsifni to'ldiring", 'error');
+    uploadingDisc = true;
+    const btn = $('publishBtn'); if (btn) { btn.disabled = true; btn.textContent = 'Yuklanmoqda...'; }
     try {
-        const fileInput   = document.getElementById('discoveryFile');
-        const selectedTag = document.querySelector('.disc-tag.active')?.getAttribute('data-tag') || 'other';
-        let postImage = null;
-
-        // Rasm yuklangan bo'lsa uni o'qiymiz
-        if (fileInput?.files[0]) {
-            postImage = await new Promise((res, rej) => {
-                const r = new FileReader();
-                r.onload  = (e) => res(e.target.result);
-                r.onerror = () => rej(new Error("Fayl o'qilmadi"));
-                r.readAsDataURL(fileInput.files[0]);
-            });
-        }
-
-        // 3. Firebase Firestore'ga barcha yangi ma'lumotlarni yuboramiz
         await addDoc(collection(db, 'discovery'), {
-            uid:          currentUser.uid,
-            userPhoto:    currentUser.photoURL || '',
-            
-            // Foydalanuvchi o'zi kiritgan yangi maxsus ma'lumotlar
-            name,
-            nickname,
-            age:          age ? parseInt(age) : 19, // Yoshi kiritilmagan bo'lsa default 19
-            relationship: relationship || "Yolg'iz",
-            location:     location || "Andijon",
-            bio, 
-            postImage,
-            category:     selectedTag,
-            createdAt:    serverTimestamp()
+            uid: me.uid, userPhoto: myPhoto(), name, nickname,
+            age: parseInt(v('disc-age'), 10) || null, relationship: $('disc-relationship')?.value || '',
+            location: v('disc-location'), bio, postImage: discImage,
+            category: document.querySelector('.disc-tag.active')?.dataset.tag || 'other', createdAt: serverTimestamp()
         });
-
-        // Formani tozalash (Keyingi safar ochilganda bo'sh bo'lishi uchun)
-        if(document.getElementById('disc-name')) document.getElementById('disc-name').value = '';
-        if(document.getElementById('disc-nickname')) document.getElementById('disc-nickname').value = '';
-        if(document.getElementById('disc-age')) document.getElementById('disc-age').value = '';
-        if(document.getElementById('disc-location')) document.getElementById('disc-location').value = '';
-        if(document.getElementById('discoveryBio')) document.getElementById('discoveryBio').value = '';
-        if(document.getElementById('discoveryFile')) document.getElementById('discoveryFile').value = '';
-        
-        const preview = document.getElementById('discoveryPreview');
-        if (preview) { preview.src = ''; preview.style.display = 'none'; }
-        const placeholder = document.getElementById('uploadPlaceholder');
-        if (placeholder) placeholder.style.display = 'block';
-
-        window.closeDiscoveryModal();
-        showToast("E'lon joylashtirildi! 🚀", 'success');
-    } catch (err) {
-        console.error(err);
-        showToast('Xatolik: ' + err.message, 'error');
-    } finally {
-        isUploadingDiscovery = false;
-        if (publishBtn) { publishBtn.disabled = false; publishBtn.innerHTML = '<i class="fas fa-rocket"></i> E\'lonlash'; }
-    }
+        ['disc-name', 'disc-nickname', 'disc-age', 'disc-location', 'discoveryBio', 'discoveryFile'].forEach(id => { if ($(id)) $(id).value = ''; });
+        discImage = null; $('discoveryPreview').style.display = 'none'; $('uploadPlaceholder').style.display = '';
+        window.closeDiscoveryModal(); showToast("E'lon joylashtirildi", 'success');
+    } catch (e) { console.error(e); showToast('Xatolik: ' + e.message, 'error'); }
+    finally { uploadingDisc = false; if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fas fa-rocket"></i> E\'lonlash'; } }
 };
-
-// ============================================================
-// 🔧 TO'LIQ TUZATILISH — loadDiscoveryFeed + O'CHIRISH TUGMASI
-// ============================================================
 function loadDiscoveryFeed() {
-    const feed = document.getElementById('discovery-feed');
-    if (!feed) return;
-
-    const q = query(collection(db, 'discovery'), orderBy('createdAt', 'desc'), limit(20));
-
-    listeners.set('discovery', onSnapshot(q, snap => {
-        feed.innerHTML = '';
-        snap.forEach(docSnap => {
-            const data = docSnap.data();
-            const isMe  = currentUser?.uid === data.uid;
-
-            // 1. Ism va Nickname moslashuvchanligi (Eski va yangi ma'lumotlar uchun)
-            const displayName = data.name || data.userName || 'Foydalanuvchi';
-            const nickname    = data.nickname || 'user';
-            const age         = data.age || 19;
-            const relationship= data.relationship || "Yolg'iz";
-            const location    = data.location || "Andijon";
-            
-            // 2. Avatar fallback tizimi (Ism o'zgarganiga qarab avtomatik generatsiya bo'ladi)
-            const photo = data.userPhoto || getFallbackAvatar(displayName);
-
-            const div = document.createElement('div');
-            div.className = 'discovery-card'; 
-
-            div.innerHTML = `
-                <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 14px; padding-bottom: 8px; border-bottom: 1px solid var(--border-strong);">
-                    <img src="${photo}" alt="${escapeHTML(displayName)}"
-                         style="width: 42px; height: 42px; border-radius: 50%; object-fit: cover; border: 2px solid var(--accent);">
-                    <div style="display: flex; flex-direction: column; gap: 2px;">
-                        <strong style="font-size: 0.95rem; color: var(--text-primary); font-weight: 600;">
-                            ${escapeHTML(displayName)}
-                        </strong>
-                        <span style="font-size: 0.75rem; color: var(--text-muted);">
-                            @${escapeHTML(nickname)} • E'lon joyladi
-                        </span>
-                    </div>
-                </div>
-
-                ${data.postImage ? `<img src="${data.postImage}" class="disc-card-image" alt="Post Image">` : ''}
-                
-                <div class="disc-info-badge-grid">
-                    <div class="disc-badge">
-                        <i class="fas fa-user"></i> 
-                        <strong>${escapeHTML(displayName)}</strong>
-                    </div>
-                    <div class="disc-badge">
-                        <i class="fas fa-at"></i> 
-                        <span>@${escapeHTML(nickname)}</span>
-                    </div>
-                    <div class="disc-badge">
-                        <i class="fas fa-birthday-cake"></i> 
-                        <span>${age} yosh</span>
-                    </div>
-                    <div class="disc-badge">
-                        <i class="fas fa-heart"></i> 
-                        <span>${escapeHTML(relationship)}</span>
-                    </div>
-                    <div class="disc-badge" style="grid-column: span 2;">
-                        <i class="fas fa-map-marker-alt"></i> 
-                        <span>${escapeHTML(location)}</span>
-                    </div>
-                </div>
-                
-                <p class="disc-bio-text" style="color: var(--text-secondary); font-size: 0.88rem; line-height: 1.4; margin: 12px 0;">
-                    ${escapeHTML(data.bio || '')}
-                </p>
-
-                <div style="margin-bottom: 12px;">
-                    ${data.category ? `<span style="font-size:0.72rem; background:var(--bg-input); border:1px solid var(--border); color:var(--text-secondary); padding:4px 10px; border-radius:20px;">✨ ${escapeHTML(data.category)}</span>` : ''}
-                </div>
-
-                <div class="disc-card-actions">
-                    ${!isMe ? `
-                        <button onclick="sendInterest('${data.uid}','${escapeHTML(displayName)}')" class="btn-interest">
-                            <i class="fas fa-fire"></i> Qiziqish bildirish
-                        </button>
-                        <button onclick="followUser('${data.uid}')" class="btn-secondary" style="padding: 10px 14px; border-radius: var(--radius);">
-                            Obuna
-                        </button>
-                    ` : `
-                        <div style="display: flex; width: 100%; gap: 10px; align-items: center;">
-                            <div style="flex: 1; text-align:center; padding: 10px; background:var(--bg-input); border-radius:var(--radius); font-size:0.78rem; color:var(--text-muted); font-weight:500;">
-                                ✨ Sizning e'loningiz
-                            </div>
-                            <button onclick="deleteDiscoveryPost('${docSnap.id}')" class="btn-delete-discovery" title="E'lonni o'chirish">
-                                <i class="fas fa-trash-alt"></i>
-                            </button>
-                        </div>
-                    `}
-                </div>
-            `;
-            feed.appendChild(div);
-        });
-    }));
-}
-
-// Funksiyani window.deleteDiscoveryPost qilib biriktiramiz:
-window.deleteDiscoveryPost = async function(postId) {
-    const confirmDelete = confirm("Haqiqatan ham ushbu e'lonni o'chirib tashlamoqchimisiz?");
-    if (!confirmDelete) return;
-
-    try {
-        await deleteDoc(doc(db, 'discovery', postId));
-        alert("E'lon muvaffaqiyatli o'chirildi!");
-    } catch (error) {
-        console.error("O'chirishda xatolik:", error);
-        alert("Xatolik yuz berdi. Qaytadan urinib ko'ring.");
-    }
-}
-
-document.querySelectorAll('.feed-tab[data-comm]').forEach(tab => {
-    tab.addEventListener('click', () => {
-        document.querySelectorAll('.feed-tab[data-comm]').forEach(t => t.classList.remove('active'));
-        tab.classList.add('active');
+    const feed = $('discovery-feed'), col = collection(db, 'discovery');
+    listen('community', query(col, orderBy('createdAt', 'desc'), limit(30)), query(col, limit(30)), (docs) => {
+        const items = docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (toMs(b.createdAt) || Date.now()) - (toMs(a.createdAt) || Date.now()));
+        if (!items.length) { feed.innerHTML = emptyBox('fa-user-friends', "Hali e'lonlar yo'q"); return; }
+        feed.innerHTML = items.map(d => {
+            const mine = d.uid === me.uid, name = d.name || d.userName || 'Foydalanuvchi';
+            const badges = [['fa-user', name], ['fa-at', '@' + (d.nickname || 'user')], d.age ? ['fa-birthday-cake', d.age + ' yosh'] : null, d.relationship ? ['fa-heart', d.relationship] : null, d.location ? ['fa-map-marker-alt', d.location] : null].filter(Boolean);
+            return `<div class="discovery-card">
+                <div class="disc-head"><img src="${esc(avatarOf(d.userPhoto, name))}" data-name="${esc(name)}" alt="" data-act="profile" data-uid="${esc(d.uid)}">
+                    <div><strong>${esc(name)}</strong><span>@${esc(d.nickname || 'user')} · ${formatTimeAgo(toMs(d.createdAt))}</span></div></div>
+                ${safeUrl(d.postImage) ? `<img src="${esc(safeUrl(d.postImage))}" class="disc-card-image" data-act="lightbox" alt="">` : ''}
+                <div class="disc-info-badge-grid">${badges.map(([i, t]) => `<div class="disc-badge"><i class="fas ${i}"></i> ${esc(t)}</div>`).join('')}</div>
+                <p class="disc-bio-text">${richText(d.bio || '')}</p>
+                ${d.category ? `<span class="disc-cat">${esc(d.category)}</span>` : ''}
+                <div class="disc-card-actions">${mine
+                    ? `<span class="disc-mine">Sizning e'loningiz</span><button class="btn-delete-discovery" data-act="delDisc" data-id="${d.id}" title="O'chirish"><i class="fas fa-trash-alt"></i></button>`
+                    : `<button class="btn-interest" data-act="interest" data-uid="${esc(d.uid)}" data-name="${esc(name)}"><i class="fas fa-fire"></i> Qiziqish bildirish</button>
+                       <button class="btn-secondary" data-act="follow" data-uid="${esc(d.uid)}">Obuna</button>
+                       <button class="btn-secondary" data-act="openChat" data-uid="${esc(d.uid)}"><i class="fas fa-paper-plane"></i></button>`}</div></div>`;
+        }).join('');
+        syncFollowButtons();
     });
-});
-
-window.sendInterest = async (targetUid, targetName) => {
-    if (!currentUser) return showToast('Avval tizimga kiring!', 'error');
-    try {
-        await addDoc(collection(db, 'notifications'), {
-            toUid:     targetUid,
-            fromUid:   currentUser.uid,
-            fromName:  currentUser.displayName || 'Foydalanuvchi',
-            fromPhoto: currentUser.photoURL    || '',
-            type:      'interest',
-            status:    'pending',
-            createdAt: serverTimestamp()
-        });
-        showToast(`${targetName}ga qiziqish bildirildi! 👋`, 'success');
-    } catch (e) { console.error(e); }
+}
+ACT.interest = async (el) => {
+    if (!me) return;
+    await sendNotification(el.dataset.uid, 'interest', '');
+    showToast(`${el.dataset.name} ga qiziqish bildirildi`, 'success');
 };
-
-// ============================================================
-// MY POSTS (Profile Tabs Connected)
-// ============================================================
-function loadMyPosts(uid, activeTab = 'thoughts') {
-    const grid = document.getElementById('my-posts-list');
-    if (!grid || !uid) return;
-
-    // Har safar tab almashganda grid tozalanishi va klasslar moslashishi uchun
-    grid.innerHTML = '';
-    
-    // Agar "media" yoki "reels" tab bo'lsa grid uslubini qo'shish, aks holda olib tashlash (SMS uchun)
-    if (activeTab === 'media' || activeTab === 'reels') {
-        grid.classList.add('media-grid');
-    } else {
-        grid.classList.remove('media-grid');
-    }
-
-    const q = query(collection(db, 'posts'), where('uid', '==', uid), orderBy('createdAt', 'desc'), limit(30));
-
-    // snapshotni o'rnatish — sizning obyekt ichidagi .set() metodidan foydalanamiz
-    // Bu metod o'zi avtomatik ravishda eski 'myPosts' bo'lsa o'chirib yuboradi!
-    const unsubscribe = onSnapshot(q, snap => {
-        grid.innerHTML = '';
-        
-        const filteredDocs = snap.docs.filter(docSnap => {
-    const data = docSnap.data();
-    const hasImg = !!data.mediaURL; // Rasm bor-yo'qligi
-    
-    // Video yoki Reels ekanligini aniqlash (agar bazada videoURL bo'lsa yoki mediaURL ichida mp4 bo'lsa)
-    const hasVideo = !!data.videoURL || (data.mediaURL && data.mediaURL.includes('.mp4')); 
-
-    if (activeTab === 'media') {
-        // Faqat rasmlar (videolarsiz)
-        return hasImg && !hasVideo; 
-    } 
-    else if (activeTab === 'thoughts') {
-        // Faqat matnli fikrlar (na rasm, na video bor)
-        return !hasImg && !hasVideo; 
-    } 
-    else if (activeTab === 'reels') {
-        // Faqat video kontentlar
-        return hasVideo; 
-    } 
-    else if (activeTab === 'tagged') {
-        // Belgilanganlar (boshqa foydalanuvchilar sizni tag qilgan postlar)
-        // Agar bazada 'taggedUsers' massivi bo'lsa, o'sha orqali tekshiriladi
-        return data.taggedUsers && data.taggedUsers.includes(uid);
-    }
-    
-    return false; // Agar hech biriga tushmasa, adashib sharhlar chiqib ketmaydi
-});
-
-        // Agar tanlangan tabda ma'lumot yo'q bo'lsa
-        if (filteredDocs.length === 0) {
-            grid.innerHTML = `
-                <div class="empty-state-minimal">
-                    <i class="${activeTab === 'media' ? 'fas fa-camera-retro' : 'fas fa-pen-nib'}"></i>
-                    <p>${activeTab === 'media' ? 'Hali rasmlar joylanmagan' : 'Hali fikrlar yozilmagan'}</p>
-                </div>`;
-            return;
-        }
-
-        // Elementlarni ekranga chiqarish
-        filteredDocs.forEach(docSnap => {
-            const data = docSnap.data();
-            const el = document.createElement('div');
-
-            if (activeTab === 'media') {
-                // Media (Kvadrat rasm)
-                el.className = 'media-post-item';
-                el.innerHTML = `<img src="${data.mediaURL}" alt="Rivion Media" onclick="openPostModal('${docSnap.id}')">`;
-            } else {
-                // Fikrlar (SMS bubble)
-                el.className = 'thought-bubble';
-                el.innerHTML = escapeHTML(data.content || '');
-                el.onclick = () => typeof openPostModal === 'function' && openPostModal(docSnap.id);
-            }
-
-            grid.appendChild(el);
-        });
-    });
-
-    // Loyihangizdagi tayyor set() metodini chaqiramiz
-    listeners.set('myPosts', unsubscribe);
-}
-
-document.querySelectorAll('.rivion-tabs button').forEach(tab => {
-    tab.addEventListener('click', () => {
-        // 1. Aktiv klassni almashtirish
-        document.querySelectorAll('.rivion-tabs button').forEach(t => t.classList.remove('active'));
-        tab.classList.add('active');
-
-        // 2. Qaysi tab bosilganini aniqlash (thoughts, media, reels, tagged)
-        const currentTab = tab.getAttribute('data-ptab');
-        const grid = document.getElementById('my-posts-list');
-        
-        if (!grid) return;
-
-        // 3. Grid klasslarini boshqarish (Dizayn o'zgarishi uchun)
-        if (currentTab === 'media' || currentTab === 'reels') {
-            grid.classList.add('media-grid');
-        } else {
-            grid.classList.remove('media-grid');
-        }
-
-        // 4. Firestore'dan ma'lumotlarni qayta filtrlash uchun loadMyPosts funksiyasini chaqiramiz
-        // (Agarda joriy foydalanuvchi IDsi aniq bo'lsa)
-        if (typeof currentProfileUid !== 'undefined' && currentProfileUid) {
-            loadMyPosts(currentProfileUid, currentTab);
-        } else if (auth.currentUser) {
-            loadMyPosts(auth.currentUser.uid, currentTab);
-        }
-    });
-});
-
-// ============================================================
-// MODALS: QIZIQISHLAR, INFO, QUICK CREATE
-// ============================================================
-window.openInterests  = () => { const m = document.getElementById('interests-modal'); if (m) { m.style.display = 'flex'; document.body.style.overflow = 'hidden'; } };
-window.closeInterests = () => { const m = document.getElementById('interests-modal'); if (m) { m.style.display = 'none'; document.body.style.overflow = ''; } };
-
-document.querySelectorAll('.interest-tag').forEach(tag => {
-    tag.addEventListener('click', () => tag.classList.toggle('active'));
-});
-
-window.openInfo  = () => { const m = document.getElementById('info-modal'); if (m) { m.style.display = 'flex'; document.body.style.overflow = 'hidden'; } };
-window.closeInfo = () => { const m = document.getElementById('info-modal'); if (m) { m.style.display = 'none'; document.body.style.overflow = ''; } };
-
-// Global oynada ochish funksiyasi
-window.openQuickCreate = function() {
-    const sheet = document.getElementById('quick-create-sheet');
-    if (!sheet) return;
-    
-    sheet.style.display = 'flex';
-    setTimeout(() => {
-        sheet.classList.add('active');
-    }, 10);
+window.sendInterest = (uid, name) => ACT.interest({ dataset: { uid, name } });
+ACT.delDisc = async (el) => {
+    if (!confirm("E'lonni o'chirasizmi?")) return;
+    try { await deleteDoc(doc(db, 'discovery', el.dataset.id)); showToast("E'lon o'chirildi", 'success'); } catch (e) { showToast("O'chirib bo'lmadi", 'error'); }
 };
+window.deleteDiscoveryPost = (id) => ACT.delDisc({ dataset: { id } });
 
-// Global oynada yopish funksiyasi (X bosilganda)
-window.closeQuickCreate = function() {
-    const sheet = document.getElementById('quick-create-sheet');
-    if (!sheet) return;
-    
-    sheet.classList.remove('active');
-    setTimeout(() => {
-        sheet.style.display = 'none';
-    }, 350); // CSS transition vaqtiga mos
-};
-
-// E'lonlar modalini ochish funksiyasi xavfsiz holatda
-window.openDiscoveryModal = function() {
-    const modal = document.getElementById('discoveryModal');
-    if (modal) {
-        modal.style.display = 'flex';
-        modal.classList.add('active');
-    }
-};
-
-window.addHighlight = () => showToast('Highlight qo\'shish tez kunda! ✨', 'info');
-
-window.shareProfile = () => {
-    const url = window.location.href;
-    if (navigator.share) {
-        navigator.share({ title: 'RIVION Profil', url });
-    } else {
-        navigator.clipboard?.writeText(url)
-            .then(() => showToast('Profil linki nusxalandi! 📋', 'success'))
-            .catch(() => showToast('Nusxalashda xatolik', 'error'));
-    }
-};
-
-window.openReelsSection = () => window.showSection('reels');
-
-// Stub funksiyalar
-window.openChatAttach  = () => showToast('Fayl yuklash tez kunda! 📎', 'info');
-window.openChatCamera  = () => showToast('Kamera tez kunda! 📷', 'info');
-window.toggleChatEmoji = () => showToast('Emoji tez kunda! 😊', 'info');
-window.startVoiceCall  = () => showToast("Ovozli qo'ng'iroq tez kunda! 📞", 'info');
-window.startVideoCall  = () => showToast("Video qo'ng'iroq tez kunda! 📹", 'info');
-window.openChatInfo    = () => showToast("Chat ma'lumotlari tez kunda! ℹ️", 'info');
-
-// ============================================================
-// ESC KEYBOARD SHORTCUT
-// ============================================================
-document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape') return;
-    window.closeVideoViewer?.();
-    window.closeAddReelModal?.();
-    window.closeMyProfileModal?.();
-    window.closeProfileModal?.();
-    window.closeInfo?.();
-    window.closeInterests?.();
-    window.closeAddStory?.();
-    window.closeDiscoveryModal?.();
-    window.closeQuickCreate?.();
-    closeDrawer();
-});
-
-// Modal overlay click to close
-document.querySelectorAll('.modal-overlay').forEach(overlay => {
-    overlay.addEventListener('click', (e) => {
-        if (e.target === overlay) overlay.style.display = 'none';
-    });
-});
-
-// ============================================================
-// DOMContentLoaded — Sahifa yuklanganda
-// ============================================================
-document.addEventListener('DOMContentLoaded', () => {
-    loadPosts('forYou');
-    loadTrending();
-    loadStories();
-    initCommunityTabs(); // 🔥 [QO'SHILDI] Tablarni ishga tushirish
-    window.showSection('home');
-});
-
-
-
-
-let currentOpenPostId = null; // Hozir ochilgan post ID-sini saqlash uchun
-
-// 1. MODALNI OCHISH VA MA'LUMOTLARNI YUKLASH
-async function openPostModal(postId) {
-    currentOpenPostId = postId;
-    const modal = document.getElementById('post-detail-modal');
-    if (!modal) return;
-
-    modal.style.display = 'flex';
-
-    // Elementlarni tozalab turish (Yuklanayotgan paytda eski post ko'rinmasligi uchun)
-    document.getElementById('modal-post-media-container').innerHTML = 'Yuklanmoqda...';
-    document.getElementById('modal-post-comments-container').innerHTML = '';
-    document.getElementById('modal-likes-count').innerText = '0 like';
-
-    try {
-        // Firestore'dan joriy postni bir marta o'qish
-        const postDoc = await getDoc(doc(db, 'posts', postId));
-        if (!postDoc.exists()) return;
-        const postData = postDoc.data();
-
-        // Rasm yoki matnni modal oynaning chap/tepa tomoniga joylash
-        if (postData.mediaURL) {
-            document.getElementById('modal-post-media-container').innerHTML = `
-                <img src="${postData.mediaURL}" alt="Post media">`;
-        } else {
-            document.getElementById('modal-post-media-container').innerHTML = `
-                <div style="padding:24px; font-size:16px; text-align:center;">${escapeHTML(postData.content || '')}</div>`;
-        }
-
-        // Muallif ma'lumotlari (Ism)
-        document.getElementById('modal-post-author-info').innerHTML = `
-            <strong>${escapeHTML(postData.displayName || 'Foydalanuvchi')}</strong>`;
-
-        // Likelar sonini ko'rsatish va yurakchani tekshirish
-        const likes = postData.likes || [];
-        document.getElementById('modal-likes-count').innerText = `${likes.length} like`;
-        
-        const heartBtn = document.getElementById('modal-like-button');
-        if (auth.currentUser && likes.includes(auth.currentUser.uid)) {
-            heartBtn.innerHTML = '<i class="fas fa-heart"></i>'; // Qizil yurak
-        } else {
-            heartBtn.innerHTML = '<i class="far fa-heart"></i>'; // Bo'sh yurak
-        }
-
-        // POST SHARHLARINI REAL-VAQTLI YUKLASH (Subcollection or Array)
-        // Agar sizda sharhlar post hujjatining ichida 'comments' array bo'lsa:
-        loadModalComments(postData.comments || []);
-
-    } catch (error) {
-        console.error("Modal yuklashda xato:", error);
-    }
-}
-
-
-// Funksiyani global qilib ochish, shunda HTML onclick uni topa oladi
-window.openPostModal = openPostModal;
-window.closePostModal = closePostModal;
-window.toggleLikePost = toggleLikePost;
-window.submitModalComment = submitModalComment;
-
-
-// 2. SHARHLARNI EKRANGA CHIQARISH
-function loadModalComments(commentsArray) {
-    const container = document.getElementById('modal-post-comments-container');
-    container.innerHTML = '';
-
-    if (commentsArray.length === 0) {
-        container.innerHTML = '<p style="color:gray; font-size:13px;">Hali sharhlar yo\'q...</p>';
-        return;
-    }
-
-    commentsArray.forEach(comment => {
-        const item = document.createElement('div');
-        item.className = 'modal-comment-item';
-        item.innerHTML = `<strong>${escapeHTML(comment.authorName || 'Anonim')}:</strong> <span>${escapeHTML(comment.text)}</span>`;
-        container.appendChild(item);
-    });
-}
-
-// 3. LIKE BOSISH MANTIQLARI
-async function toggleLikePost() {
-    if (!auth.currentUser || !currentOpenPostId) return;
-    const uid = auth.currentUser.uid;
-    const postRef = doc(db, 'posts', currentOpenPostId);
-
-    try {
-        const postDoc = await getDoc(postRef);
-        let likes = postDoc.data().likes || [];
-
-        if (likes.includes(uid)) {
-            // Likeni qaytarib olish
-            likes = likes.filter(id => id !== uid);
-        } else {
-            // Like qo'shish
-            likes.push(uid);
-        }
-
-        await updateDoc(postRef, { likes: likes });
-        
-        // Modalni qayta yangilab qo'yish
-        document.getElementById('modal-likes-count').innerText = `${likes.length} like`;
-        document.getElementById('modal-like-button').innerHTML = likes.includes(uid) 
-            ? '<i class="fas fa-heart"></i>' 
-            : '<i class="far fa-heart"></i>';
-
-    } catch (e) {
-        console.error("Like bosishda xato:", e);
-    }
-}
-
-// 4. YANGI SHARH YOZIB QOLDIRISH
-async function submitModalComment() {
-    const input = document.getElementById('modal-comment-input');
-    if (!input || !input.value.trim() || !currentOpenPostId || !auth.currentUser) return;
-
-    const postRef = doc(db, 'posts', currentOpenPostId);
-    const newComment = {
-        uid: auth.currentUser.uid,
-        authorName: auth.currentUser.displayName || 'Foydalanuvchi',
-        text: input.value.trim(),
-        createdAt: new Date().toISOString()
-    };
-
-    try {
-        // Firestore-da arrayUnion orqali sharhlar ro'yxatiga yangisini qo'shish
-        await updateDoc(postRef, {
-            comments: arrayUnion(newComment)
-        });
-
-        input.value = ''; // Inputni tozalash
-        
-        // Yangi qo'shilgan sharhni ko'rish uchun postni qayta o'qiymiz
-        const updatedDoc = await getDoc(postRef);
-        loadModalComments(updatedDoc.data().comments || []);
-
-    } catch (e) {
-        console.error("Sharh yuborishda xato:", e);
-    }
-}
-
-// 5. MODALNI YOPISH
-function closePostModal() {
-    const modal = document.getElementById('post-detail-modal');
-    if (modal) modal.style.display = 'none';
-    currentOpenPostId = null;
-}
-
-
-// ============================================================
-// 🎛️ HAMJAMIYAT (COMMUNITY) TABS CONTROLLER
-// ============================================================
-function initCommunityTabs() {
-    document.querySelectorAll('.feed-tabs .feed-tab').forEach(tab => {
-        tab.addEventListener('click', (e) => {
-            // 1. Aktiv klassni yangilash
-            document.querySelectorAll('.feed-tabs .feed-tab').forEach(b => b.classList.remove('active'));
-            e.target.classList.add('active');
-
-            // 2. Qaysi tab bosilganini aniqlash
-            const targetTab = e.target.getAttribute('data-comm');
-            switchTabContent(targetTab);
-        });
-    });
-}
-
-// ============================================================
-// 🎛️ TO'G'RILANGAN SWITCH TAB CONTENT (XATOSIZ VARIANT)
-// ============================================================
-function switchTabContent(tabName) {
-    const feed = document.getElementById('discovery-feed');
-    if (!feed) return;
-
-    // 🔥 Xavfsiz tekshiruv: listeners qanday turda bo'lishidan qat'iy nazar xato bermaydi
-    if (typeof listeners !== 'undefined') {
-        if (typeof listeners.has === 'function' && listeners.has('discovery')) {
-            listeners.get('discovery')();
-            listeners.delete('discovery');
-        } else if (listeners['discovery'] && typeof listeners['discovery'] === 'function') {
-            // Agar listeners oddiy obyekt bo'lsa:
-            listeners['discovery']();
-            delete listeners['discovery'];
-        }
-    }
-
-    // Ekran tozalanadi
-    feed.innerHTML = '<div style="text-align:center; padding:20px; color:var(--text-muted);"><i class="fas fa-spinner fa-spin"></i> Yuklanmoqda...</div>';
-
-    // Tanlangan bo'limga qarab tegishli funksiyani ishga tushiramiz
-    if (tabName === 'discovery') {
-        loadDiscoveryFeed(); 
-    } else if (tabName === 'groups') {
-        loadGroupsFeed();
-    } else if (tabName === 'events') {
-        loadEventsFeed();
-    }
-}
-
-// ============================================================
-// 👥 GURUHLAR BO'LIMI (YANGI O'ZGACHA DIZAYN)
-// ============================================================
+// ---- Guruhlar ----
 function loadGroupsFeed() {
-    const feed = document.getElementById('discovery-feed');
-    if (!feed) return;
-
-    const q = query(collection(db, 'groups'), orderBy('createdAt', 'desc'), limit(20));
-
-    const unsubscribe = onSnapshot(q, snap => {
-        feed.innerHTML = '';
-        
-        if (snap.empty) {
-            feed.innerHTML = `
-                <div style="text-align:center; padding:50px 20px; color:var(--text-muted);">
-                    <i class="fas fa-users" style="font-size:3rem; margin-bottom:12px; color: var(--border-strong);"></i>
-                    <p style="font-size: 0.95rem;">Hozircha guruhlar yo'q.<br>Birinchilardan bo'lib o'z guruhingizni yarating!</p>
-                </div>`;
-            return;
-        }
-
-        snap.forEach(docSnap => {
-            const data = docSnap.data();
-            const isOwner = currentUser?.uid === data.creatorId; // Guruh egasini tekshirish
-            const membersCount = data.membersCount || 1;
-
-            // Tasodifiy gradient fonlar (agar maxsus rasm bo'lmasa ishlatish uchun)
-            const bannerStyle = data.bannerImage 
-                ? `background: url('${data.bannerImage}') center/cover;` 
-                : `background: linear-gradient(135deg, var(--accent) 0%, #4f46e5 100%);`;
-
-            const div = document.createElement('div');
-            div.className = 'group-card'; 
-
-            div.innerHTML = `
-                <div class="group-banner" style="${bannerStyle}"></div>
-
-                <div class="group-content">
-                    <div class="group-avatar">
-                        ${data.groupLogo ? `<img src="${data.groupLogo}" style="width:100%; height:100%; object-fit:cover; border-radius:9px;">` : `👥`}
-                    </div>
-
-                    <div class="group-title-row">
-                        <h3 class="group-name">${escapeHTML(data.groupName || 'Nomisiz guruh')}</h3>
-                        <span class="group-badge">${escapeHTML(data.category || 'Umumiy')}</span>
-                    </div>
-
-                    <div class="group-meta">
-                        <span><i class="fas fa-users"></i> ${membersCount} ta a'zo</span>
-                        <span><i class="fas fa-globe"></i> ${data.type === 'private' ? 'Yopiq guruh' : 'Ochiq guruh'}</span>
-                    </div>
-                    
-                    <p class="group-desc">
-                        ${escapeHTML(data.description || 'Guruh qoidalari va maqsadi haqida ma\'lumot berilmagan.')}
-                    </p>
-
-                    <div class="group-members-preview">
-                        <div class="member-mini-avatar" style="background: #ef4444;"></div>
-                        <div class="member-mini-avatar" style="background: #10b981;"></div>
-                        <div class="member-mini-avatar" style="background: #3b82f6;"></div>
-                        <span style="font-size: 0.75rem; color: var(--text-muted); margin-left: 6px;">+ qo'shilishdi</span>
-                    </div>
-
-                    <div style="display: flex; gap: 8px; align-items: center;">
-                        ${!isOwner ? `
-                            <button onclick="joinGroup('${docSnap.id}')" class="btn-interest" style="width: 100%; margin: 0; justify-content: center;">
-                                <i class="fas fa-user-plus"></i> Guruhga a'zo bo'lish
-                            </button>
-                        ` : `
-                            <div style="flex: 1; text-align:center; padding: 10px; background: var(--bg-input); border-radius: var(--radius); font-size: 0.78rem; color: var(--text-muted); font-weight: 500;">
-                                👑 Siz asoschisiz
-                            </div>
-                            <button onclick="deleteGroup('${docSnap.id}')" class="btn-delete-discovery" style="padding: 10px 14px;" title="Guruhni o'chirish">
-                                <i class="fas fa-trash-alt"></i>
-                            </button>
-                        `}
-                    </div>
-                </div>
-            `;
-            feed.appendChild(div);
-        });
-    }, error => {
-        console.error("Guruhlarni yuklashda xatolik:", error);
+    const feed = $('discovery-feed'), col = collection(db, 'groups');
+    listen('community', query(col, orderBy('createdAt', 'desc'), limit(30)), query(col, limit(30)), (docs) => {
+        const items = docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (toMs(b.createdAt) || Date.now()) - (toMs(a.createdAt) || Date.now()));
+        if (!items.length) { feed.innerHTML = emptyBox('fa-users', "Hozircha guruhlar yo'q. Birinchi guruhni yarating!"); return; }
+        feed.innerHTML = items.map(g => {
+            const members = g.members || [g.creatorId], joined = members.includes(me.uid), owner = g.creatorId === me.uid;
+            return `<div class="group-card"><div class="group-content">
+                <div class="group-avatar">👥</div>
+                <div class="group-title-row"><h3 class="group-name">${esc(g.groupName || 'Nomisiz guruh')}</h3><span class="group-badge">${esc(g.category || 'Umumiy')}</span></div>
+                <div class="group-meta"><span><i class="fas fa-users"></i> ${members.length} ta a'zo</span><span><i class="fas fa-globe"></i> ${g.type === 'private' ? 'Yopiq' : 'Ochiq'}</span></div>
+                <p class="group-desc">${esc(g.description || "Tavsif yo'q")}</p>
+                <div class="disc-card-actions">${owner
+                    ? `<span class="disc-mine">👑 Siz asoschisiz</span><button class="btn-delete-discovery" data-act="delGroup" data-id="${g.id}"><i class="fas fa-trash-alt"></i></button>`
+                    : `<button class="btn-interest ${joined ? 'joined' : ''}" data-act="joinGroup" data-id="${g.id}">${joined ? '<i class="fas fa-check"></i> A\'zosiz (chiqish)' : '<i class="fas fa-user-plus"></i> A\'zo bo\'lish'}</button>`}</div>
+            </div></div>`;
+        }).join('');
     });
-
-    if (typeof listeners !== 'undefined') {
-        if (typeof listeners.set === 'function') listeners.set('discovery', unsubscribe);
-        else listeners['discovery'] = unsubscribe;
-    }
 }
-
-// 🗑️ Guruhni o'chirish funksiyasi
-window.deleteGroup = async function(groupId) {
-    if (!confirm("Haqiqatan ham ushbu guruhni butunlay o'chirib tashlamoqchimisiz?")) return;
+ACT.joinGroup = async (el) => {
+    const ref = doc(db, 'groups', el.dataset.id);
     try {
-        await deleteDoc(doc(db, 'groups', groupId));
-        alert("Guruh muvaffaqiyatli o'chirildi!");
-    } catch (error) {
-        console.error(error);
-        alert("Xatolik yuz berdi.");
-    }
+        const s = await getDoc(ref); if (!s.exists()) return;
+        const joined = (s.data().members || []).includes(me.uid);
+        await updateDoc(ref, { members: joined ? arrayRemove(me.uid) : arrayUnion(me.uid), membersCount: increment(joined ? -1 : 1) });
+        showToast(joined ? 'Guruhdan chiqdingiz' : "Guruhga a'zo bo'ldingiz", joined ? 'info' : 'success');
+    } catch (e) { showToast('Amalga oshmadi', 'error'); }
+};
+window.joinGroup = (id) => ACT.joinGroup({ dataset: { id } });
+ACT.delGroup = async (el) => { if (confirm("Guruhni o'chirasizmi?")) deleteDoc(doc(db, 'groups', el.dataset.id)).then(() => showToast("Guruh o'chirildi", 'success')).catch(() => showToast("O'chirib bo'lmadi", 'error')); };
+window.deleteGroup = (id) => ACT.delGroup({ dataset: { id } });
+window.createGroup = async () => {
+    const v = (id) => ($(id)?.value || '').trim();
+    if (!v('grp-name')) return showToast('Guruh nomini kiriting', 'error');
+    try {
+        await addDoc(collection(db, 'groups'), { groupName: v('grp-name'), description: v('grp-desc'), category: v('grp-cat') || 'Umumiy', type: $('grp-type')?.value || 'public', creatorId: me.uid, members: [me.uid], membersCount: 1, createdAt: serverTimestamp() });
+        $('create-group-modal').style.display = 'none'; ['grp-name', 'grp-desc', 'grp-cat'].forEach(i => $(i).value = '');
+        showToast('Guruh yaratildi', 'success');
+    } catch (e) { showToast('Yaratib bo\'lmadi', 'error'); }
 };
 
-
-// ============================================================
-// 📅 TADBIRLAR BO'LIMI (LOAD EVENTS)
-// ============================================================
+// ---- Tadbirlar ----
 function loadEventsFeed() {
-    const feed = document.getElementById('discovery-feed');
-    if (!feed) return;
-
-    const q = query(collection(db, 'events'), orderBy('createdAt', 'desc'), limit(20));
-
-    listeners.set('discovery', onSnapshot(q, snap => {
-        feed.innerHTML = '';
-
-        if (snap.empty) {
-            feed.innerHTML = `
-                <div style="text-align:center; padding:40px 20px; color:var(--text-muted);">
-                    <i class="fas fa-calendar-alt" style="font-size:2.5rem; margin-bottom:10px;"></i>
-                    <p>Yaqin orada hech qanday tadbir rejalashtirilmagan.</p>
-                </div>`;
-            return;
-        }
-
-        snap.forEach(docSnap => {
-            const data = docSnap.data();
-            const div = document.createElement('div');
-            div.className = 'discovery-card';
-
-            div.innerHTML = `
-                <div style="margin-bottom: 10px;">
-                    <span style="font-size: 0.7rem; background: #f59e0b; color: white; padding: 3px 8px; border-radius: 4px; font-weight: bold; text-transform: uppercase;">
-                        📅 TADBIY / UCHRASHUV
-                    </span>
-                    <h3 style="font-size: 1.1rem; color: var(--text-primary); margin: 6px 0 4px 0;">${escapeHTML(data.title || 'Mavzusiz tadbir')}</h3>
-                </div>
-
-                <div style="display:flex; flex-direction:column; gap: 6px; background: var(--bg-input); padding: 10px; border-radius: var(--radius); margin: 10px 0; font-size: 0.82rem; color: var(--text-secondary);">
-                    <div><i class="fas fa-clock" style="color:var(--accent); width:20px;"></i> <b>Vaqti:</b> ${escapeHTML(data.date || 'Belgilanmagan')}</div>
-                    <div><i class="fas fa-map-marker-alt" style="color:#ef4444; width:20px;"></i> <b>Joylashuv:</b> ${escapeHTML(data.location || 'Onlayn')}</div>
-                </div>
-
-                <p style="font-size: 0.88rem; color: var(--text-secondary); margin: 10px 0;">
-                    ${escapeHTML(data.description || 'Tadbir tafsilotlari mavjud emas.')}
-                </p>
-
-                <div class="disc-card-actions" style="margin-top:15px;">
-                    <button onclick="acceptEvent('${docSnap.id}')" class="btn-interest" style="width:100%; background: #10b981;">
-                        <i class="fas fa-check"></i> Boraman / Qatnashaman
-                    </button>
-                </div>
-            `;
-            feed.appendChild(div);
-        });
-    }, error => {
-        console.error("Tadbirlarni yuklashda xatolik:", error);
-    }));
-}
-
-// Global namunaviy funksiyalar (Window obyektiga)
-window.joinGroup = function(groupId) {
-    alert("Siz guruhga muvaffaqiyatli a'zo bo'ldingiz!");
-};
-
-window.acceptEvent = function(eventId) {
-    alert("Tadbir ro'yxatiga qo'shildingiz!");
-};
-
-const textarea = document.getElementById('postText');
-const postButton = document.getElementById('postBtn');
-
-if (textarea) {
-    textarea.addEventListener('input', function() {
-        // Balandlikni matnga moslab o'stiramiz
-        this.style.height = 'auto';
-        this.style.height = (this.scrollHeight) + 'px';
-        
-        // Bo'sh bo'lsa tugmani o'chirish, matn bo'lsa yoqish
-        if (this.value.trim().length > 0) {
-            postButton.removeAttribute('disabled');
-        } else {
-            postButton.setAttribute('disabled', 'true');
-        }
+    const feed = $('discovery-feed'), col = collection(db, 'events');
+    listen('community', query(col, orderBy('createdAt', 'desc'), limit(30)), query(col, limit(30)), (docs) => {
+        const items = docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (toMs(b.createdAt) || Date.now()) - (toMs(a.createdAt) || Date.now()));
+        if (!items.length) { feed.innerHTML = emptyBox('fa-calendar-alt', "Yaqin orada tadbir yo'q. Birinchi tadbirni yarating!"); return; }
+        feed.innerHTML = items.map(ev => {
+            const att = ev.attendees || [], going = att.includes(me.uid), owner = ev.creatorId === me.uid;
+            return `<div class="discovery-card event-card"><span class="event-badge">📅 TADBIR</span>
+                <h3 class="event-title">${esc(ev.title || 'Mavzusiz tadbir')}</h3>
+                <div class="event-info"><div><i class="fas fa-clock"></i> <b>Vaqti:</b> ${esc(ev.date || 'Belgilanmagan')}</div><div><i class="fas fa-map-marker-alt"></i> <b>Joy:</b> ${esc(ev.location || 'Onlayn')}</div><div><i class="fas fa-users"></i> ${att.length} kishi qatnashadi</div></div>
+                <p class="disc-bio-text">${esc(ev.description || '')}</p>
+                <div class="disc-card-actions"><button class="btn-interest ${going ? 'joined' : ''}" data-act="goEvent" data-id="${ev.id}">${going ? '<i class="fas fa-check"></i> Qatnashasiz (bekor qilish)' : '<i class="fas fa-check"></i> Boraman'}</button>
+                ${owner ? `<button class="btn-delete-discovery" data-act="delEvent" data-id="${ev.id}"><i class="fas fa-trash-alt"></i></button>` : ''}</div></div>`;
+        }).join('');
     });
 }
-
-function openCommunityModal() {
-    // Modal oynani ochish kodi (masalan, uni blokini ko'rsatish)
-    document.getElementById('communityModal').style.display = 'block'; 
-}
-
-// Tanlangan video faylini saqlash uchun global o'zgaruvchi
-let selectedReelFile = null;
-
-// ========================================================
-// 1. FAYL TANLANGANDA PREVIEW KO'RSATISH VA FAYLNI SAQLASH
-// ========================================================
-window.handleReelFile = function(event) {
-    const file = event.target.files[0];
-    if (!file) return;
-
-    // Maksimal o'lcham 100MB (HTML dagi shartga ko'ra)
-    if (file.size > 100 * 1024 * 1024) {
-        alert("Video o'lchami 100MB dan oshmasligi kerak!");
-        return;
-    }
-
-    selectedReelFile = file;
-
-    // HTML elementlarni topamiz
-    const placeholder = document.getElementById('upload-placeholder');
-    const previewContainer = document.getElementById('video-preview-container');
-    const videoPreview = document.getElementById('reel-preview');
-
-    // Tanlangan videoni ekranda ko'rsatish (Preview)
-    if (placeholder && previewContainer && videoPreview) {
-        const fileURL = URL.createObjectURL(file);
-        videoPreview.src = fileURL;
-        
-        placeholder.style.display = 'none';       // Yuklash so'rovini yashirish
-        previewContainer.style.display = 'block'; // Videoni o'zini ko'rsatish
-        videoPreview.play().catch(e => console.log("Preview pley bo'lmadi:", e));
-    }
-
-    console.log("Video muvaffaqiyatli tanlandi:", file.name);
-};
-
-// ========================================================
-// 2. VIDEONI PROGRESS BAR BILAN SUPABASE-GA YUKLASH (FIXED)
-// ========================================================
-window.shareReel = async function() {
+ACT.goEvent = async (el) => {
+    const ref = doc(db, 'events', el.dataset.id);
     try {
-        const user = auth.currentUser;
-        if (!user) {
-            alert("Video yuklash uchun tizimga kiring!");
-            return;
-        }
-
-        // 1. INPUT ELEMENTINI VA FAYLNI MAJBURIY QIDIRIB TOPAMIZ
-        const fileInput = document.getElementById('reel-video-input') || 
-                          document.querySelector('input[type="file"]') || 
-                          document.querySelector('.modal-body input[type="file"]');
-        
-        // Birinchi navbatda input ichidagi faylni tekshiramiz, agar u bo'sh bo'lsa global o'zgaruvchini olamiz
-        let fileToUpload = null;
-        if (fileInput && fileInput.files && fileInput.files.length > 0) {
-            fileToUpload = fileInput.files[0];
-        } else if (typeof selectedReelFile !== 'undefined' && selectedReelFile) {
-            fileToUpload = selectedReelFile;
-        }
-
-        // Agar hech qayerdan fayl topilmasa
-        if (!fileToUpload) {
-            alert("Iltimos, avval video fayl tanlang yoki qaytadan yuklang!");
-            return;
-        }
-
-        const progressContainer = document.getElementById('upload-progress-container');
-        const progressFill = document.getElementById('upload-progress-fill');
-        const progressText = document.getElementById('progress-text');
-
-        // Progress barlarni ishga tushiramiz
-        if (progressContainer) progressContainer.style.display = 'block';
-        if (progressFill) progressFill.style.width = '10%';
-        if (progressText) progressText.innerText = "Yuklash boshlanmoqda...";
-
-        // 2. UNIKAL FAYL NOMI YARATISH
-        const fileExt = fileToUpload.name ? fileToUpload.name.split('.').pop() : 'mp4';
-        const fileName = `${Date.now()}-${Math.random().toString(36).substring(2, 7)}.${fileExt}`;
-
-        if (progressFill) progressFill.style.width = '30%';
-        if (progressText) progressText.innerText = "Supabase'ga yuklanyapti...";
-
-        // 3. SUPABASE STORAGE'GA TO'G'RIDAN-TO'G'RI YUKLASH
-        const { data: uploadData, error: uploadError } = await supabase
-            .storage
-            .from('videos') // Sening Supabase panelingdagi bucket nomi
-            .upload(fileName, fileToUpload, {
-                cacheControl: '3600',
-                upsert: false
-            });
-
-        if (uploadError) throw uploadError;
-
-        if (progressFill) progressFill.style.width = '70%';
-        if (progressText) progressText.innerText = "Havola olinmoqda...";
-
-        // 4. SUPABASE'DAN OCHIQ (PUBLIC) URL MANZILINI OLISH
-        const { data: urlData } = supabase
-            .storage
-            .from('videos')
-            .getPublicUrl(fileName);
-
-        const cleanVideoURL = urlData.publicUrl;
-
-        if (progressFill) progressFill.style.width = '90%';
-        if (progressText) progressText.innerText = "Firestore'ga yozilmoqda...";
-
-        // 5. FIRESTORE-GA YANGI REEL MA'LUMOTLARINI YOZISH
-        const captionInput = document.getElementById('reel-caption') || document.querySelector('.modal-body textarea');
-        const captionText = captionInput ? captionInput.value : "";
-
-        await addDoc(collection(db, "reels"), {
-            userId: user.uid,
-            userName: user.displayName || user.email.split('@')[0] || "Foydalanuvchi",
-            userAvatar: user.photoURL || "profil-rasm.jpg",
-            videoURL: cleanVideoURL, // Muammosiz, CORS xatosiz ishlaydigan Supabase linki
-            caption: captionText,
-            likes: [],
-            createdAt: serverTimestamp()
-        });
-
-        // 6. PROCESS YAKUNLANDI
-        if (progressFill) progressFill.style.width = '100%';
-        if (progressText) progressText.innerText = "100% yuklandi!";
-        
-        alert("Video muvaffaqiyatli yuklandi va ulashildi!");
-
-        // Tozalash va modalni yopish
-        if (typeof selectedReelFile !== 'undefined') selectedReelFile = null;
-        if (fileInput) fileInput.value = ''; // Inputni tozalash
-        if (captionInput) captionInput.value = '';
-        
-        if (progressContainer) progressContainer.style.display = 'none';
-        
-        if (typeof closeAddReelModal === 'function') {
-            closeAddReelModal();
-        } else {
-            location.reload();
-        }
-
-    } catch (error) {
-        console.error("shareReel ichida xatolik:", error);
-        alert("Videoni yuklashda xato bo'ldi: " + error.message);
-        
-        const progressContainer = document.getElementById('upload-progress-container');
-        if (progressContainer) progressContainer.style.display = 'none';
-    }
+        const s = await getDoc(ref); if (!s.exists()) return;
+        const going = (s.data().attendees || []).includes(me.uid);
+        await updateDoc(ref, { attendees: going ? arrayRemove(me.uid) : arrayUnion(me.uid) });
+        showToast(going ? 'Qatnashish bekor qilindi' : "Tadbirga yozildingiz", going ? 'info' : 'success');
+    } catch (e) { showToast('Amalga oshmadi', 'error'); }
+};
+window.acceptEvent = (id) => ACT.goEvent({ dataset: { id } });
+ACT.delEvent = (el) => { if (confirm("Tadbirni o'chirasizmi?")) deleteDoc(doc(db, 'events', el.dataset.id)).catch(() => showToast("O'chirib bo'lmadi", 'error')); };
+window.createEvent = async () => {
+    const v = (id) => ($(id)?.value || '').trim();
+    if (!v('evt-title')) return showToast('Tadbir nomini kiriting', 'error');
+    try {
+        await addDoc(collection(db, 'events'), { title: v('evt-title'), date: v('evt-date'), location: v('evt-loc'), description: v('evt-desc'), creatorId: me.uid, attendees: [me.uid], createdAt: serverTimestamp() });
+        $('create-event-modal').style.display = 'none'; ['evt-title', 'evt-date', 'evt-loc', 'evt-desc'].forEach(i => $(i).value = '');
+        showToast('Tadbir yaratildi', 'success');
+    } catch (e) { showToast('Yaratib bo\'lmadi', 'error'); }
 };
 
-// --- Karakter sanagich ---
-document.addEventListener('DOMContentLoaded', () => {
-    const captionArea = document.getElementById('reel-caption') || document.querySelector('.modal-body textarea');
-    const charCount = document.getElementById('reelCaptionCount');
-    if (captionArea && charCount) {
-        captionArea.addEventListener('input', (e) => {
-            charCount.innerText = e.target.value.length;
+// ============================================================
+// POST MODAL (batafsil ko'rinish)
+// ============================================================
+let openPostId = null;
+window.openPostModal = async (postId) => {
+    const modal = $('post-detail-modal');
+    if (!modal) return;
+    openPostId = postId; modal.style.display = 'flex';
+    $('modal-post-media-container').innerHTML = '<div class="loading-spinner"></div>';
+    $('modal-post-comments-container').innerHTML = '';
+    L.off('postModalComments');
+    try {
+        const s = await getDoc(doc(db, 'posts', postId));
+        if (!s.exists()) { modal.style.display = 'none'; return showToast('Post topilmadi (o\'chirilgan bo\'lishi mumkin)', 'info'); }
+        const p = s.data();
+        $('modal-post-media-container').innerHTML = safeUrl(p.mediaURL) ? `<img src="${esc(safeUrl(p.mediaURL))}" alt="">`
+            : safeUrl(p.videoURL) ? `<video src="${esc(safeUrl(p.videoURL))}" controls playsinline></video>`
+            : `<div class="modal-text-post">${richText(p.content || '')}</div>`;
+        $('modal-post-author-info').innerHTML = `<strong>${esc(p.authorName || 'Foydalanuvchi')}</strong>${p.mediaURL && p.content ? `<p>${richText(p.content)}</p>` : ''}`;
+        paintModalLike(p.likes || []);
+        const col = collection(db, 'posts', postId, 'comments');
+        listen('postModalComments', query(col, orderBy('createdAt', 'asc')), col, (docs) => {
+            const arr = docs.map(d => d.data()).sort((a, b) => (toMs(a.createdAt) || Date.now()) - (toMs(b.createdAt) || Date.now()));
+            $('modal-post-comments-container').innerHTML = arr.length ? arr.map(c => `<div class="modal-comment-item"><strong>${esc(c.userName || 'Anonim')}:</strong> <span>${richText(c.text || '')}</span></div>`).join('') : '<p class="muted-note">Hali sharhlar yo\'q</p>';
         });
-    }
-});
+    } catch (e) { console.error(e); showToast('Postni yuklab bo\'lmadi', 'error'); }
+};
+function paintModalLike(likes) {
+    $('modal-likes-count').textContent = `${likes.length} like`;
+    $('modal-like-button').innerHTML = likes.includes(me?.uid) ? '<i class="fas fa-thumbs-up"></i>' : '<i class="far fa-thumbs-up"></i>';
+}
+window.toggleLikePost = async () => {
+    if (!me || !openPostId) return;
+    const ref = doc(db, 'posts', openPostId);
+    try {
+        const s = await getDoc(ref), likes = s.data().likes || [], was = likes.includes(me.uid);
+        await updateDoc(ref, { likes: was ? arrayRemove(me.uid) : arrayUnion(me.uid) });
+        paintModalLike(was ? likes.filter(x => x !== me.uid) : [...likes, me.uid]);
+        if (!was) sendNotification(s.data().uid, 'like', '', { postId: openPostId });
+    } catch (e) { showToast('Like bosilmadi', 'error'); }
+};
+window.submitModalComment = async () => {
+    const i = $('modal-comment-input'), text = i?.value.trim();
+    if (!text || !openPostId || !me) return;
+    i.value = '';
+    try {
+        await addDoc(collection(db, 'posts', openPostId, 'comments'), { text, uid: me.uid, userName: myName(), userPhoto: myPhoto(), createdAt: serverTimestamp() });
+        await updateDoc(doc(db, 'posts', openPostId), { commentsCount: increment(1) });
+        const s = await getDoc(doc(db, 'posts', openPostId)); sendNotification(s.data()?.uid, 'comment', text, { postId: openPostId });
+    } catch (e) { i.value = text; showToast('Izoh yuborilmadi', 'error'); }
+};
+$('modal-comment-input')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') window.submitModalComment(); });
+window.closePostModal = () => { const m = $('post-detail-modal'); if (m) m.style.display = 'none'; openPostId = null; L.off('postModalComments'); m?.querySelector('video')?.pause(); };
+
+// ============================================================
+// BOSHQA
+// ============================================================
+window.addEventListener('unhandledrejection', (e) => console.warn('[RIVION] unhandled:', e.reason?.code || e.reason?.message || e.reason));
+window.addEventListener('hashchange', () => { const h = location.hash.slice(1); if (me && h && h !== currentSection) window.showSection(h); });
+window.addEventListener('beforeunload', () => L.clear());
+document.body.dataset.section = 'home';

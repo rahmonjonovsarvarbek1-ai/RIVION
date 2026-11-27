@@ -16,12 +16,21 @@ import {
     createUserWithEmailAndPassword,
     signInWithEmailAndPassword,
     setPersistence,
-    browserLocalPersistence
+    browserLocalPersistence,
+    updateProfile,
+    sendPasswordResetEmail
 } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
 
 import {
     doc,
     setDoc,
+    getDoc,
+    collection,
+    query,
+    where,
+    limit,
+    getDocs,
+    getCountFromServer,
     serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
 
@@ -134,8 +143,21 @@ regPassword?.addEventListener('input', () => {
 
 // ─── 7. Username Availability Check ─────────
 // Haqiqiy loyihada bu yerda Firestore query yoki API bo'ladi
-const takenUsernames = ['admin', 'rivion', 'test', 'user', 'moderator'];
+const reservedUsernames = ['admin', 'rivion', 'moderator', 'support', 'root'];
 let usernameTimer = null;
+let authBusy = false;   // ro'yxatdan o'tish/kirish jarayonida bo'lsa avtomatik yo'naltirmaslik
+
+async function isUsernameTaken(name) {
+    const n = name.toLowerCase();
+    if (reservedUsernames.includes(n)) return true;
+    try {
+        const snap = await getDocs(query(collection(db, 'users'), where('username', '==', n), limit(1)));
+        return !snap.empty;
+    } catch (e) {
+        console.warn('[RIVION] username tekshirib bo\'lmadi:', e.code || e.message);
+        return false; // tekshirib bo'lmasa ro'yxatdan o'tishga xalaqit bermaymiz
+    }
+}
 
 regUsername?.addEventListener('input', () => {
     const val = regUsername.value.trim();
@@ -146,14 +168,14 @@ regUsername?.addEventListener('input', () => {
     clearTimeout(usernameTimer);
     usernameCheck.textContent = '⏳';
 
-    usernameTimer = setTimeout(() => {
+    usernameTimer = setTimeout(async () => {
         if (!isValidUsername(val)) {
             usernameCheck.textContent = '✗';
             usernameCheck.style.color = 'var(--error)';
             setInputState(regUsername, 'error');
             return;
         }
-        if (takenUsernames.includes(val.toLowerCase())) {
+        if (await isUsernameTaken(val)) {
             usernameCheck.textContent = '✗';
             usernameCheck.style.color = 'var(--error)';
             setInputState(regUsername, 'error');
@@ -227,17 +249,24 @@ function handleFirebaseError(error) {
 
 // ─── 12. Save User to Firestore ─────────────
 async function saveUserToFirestore(user, extraData = {}) {
-    const avatar = user.photoURL
-        || `https://ui-avatars.com/api/?name=${encodeURIComponent(user.displayName || 'U')}&background=random&color=fff`;
-
-    await setDoc(doc(db, "users", user.uid), {
+    const ref = doc(db, "users", user.uid);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+        // Mavjud profil (ism, rasm...) ustidan yozmaymiz — faqat oxirgi faollik
+        await setDoc(ref, { lastSeen: serverTimestamp() }, { merge: true });
+        return;
+    }
+    const name = user.displayName || extraData.displayName || user.email?.split('@')[0] || 'RIVION User';
+    await setDoc(ref, {
         uid:         user.uid,
-        displayName: user.displayName || extraData.displayName || 'RIVION User',
-        email:       user.email,
-        photoURL:    avatar,
+        displayName: name,
+        email:       user.email || '',
+        photoURL:    user.photoURL || '',
+        username:    '', bio: '', followers: [], following: [],
+        createdAt:   serverTimestamp(),
         lastSeen:    serverTimestamp(),
         ...extraData
-    }, { merge: true });
+    });
 }
 
 // Redirect helper
@@ -245,11 +274,24 @@ function redirectToMain(delay = 800) {
     setTimeout(() => window.location.href = 'main.html', delay);
 }
 
+// Parolni tiklash
+document.querySelector('.forgot-link')?.addEventListener('click', async (e) => {
+    e.preventDefault();
+    const email = (loginEmail.value.trim() || prompt('Email manzilingizni kiriting:') || '').trim();
+    if (!email) return;
+    if (!isValidEmail(email)) return showToast("Email manzili noto'g'ri formatda.", 'error');
+    try {
+        await sendPasswordResetEmail(auth, email);
+        showToast('Parolni tiklash havolasi emailingizga yuborildi.', 'success');
+    } catch (err) { handleFirebaseError(err); }
+});
+
 
 // ─── 13. Google Login ───────────────────────
 googleLoginBtn?.addEventListener('click', async () => {
     const provider = new GoogleAuthProvider();
     setLoading(googleLoginBtn, true);
+    authBusy = true;
     try {
         const result = await signInWithPopup(auth, provider);
         await saveUserToFirestore(result.user);
@@ -257,6 +299,7 @@ googleLoginBtn?.addEventListener('click', async () => {
         redirectToMain();
     } catch (error) {
         handleFirebaseError(error);
+        authBusy = false;
     } finally {
         setLoading(googleLoginBtn, false);
     }
@@ -269,6 +312,7 @@ appleLoginBtn?.addEventListener('click', async () => {
     provider.addScope('email');
     provider.addScope('name');
     setLoading(appleLoginBtn, true);
+    authBusy = true;
     try {
         const result = await signInWithPopup(auth, provider);
         await saveUserToFirestore(result.user);
@@ -276,6 +320,7 @@ appleLoginBtn?.addEventListener('click', async () => {
         redirectToMain();
     } catch (error) {
         handleFirebaseError(error);
+        authBusy = false;
     } finally {
         setLoading(appleLoginBtn, false);
     }
@@ -296,6 +341,7 @@ loginBtn?.addEventListener('click', async () => {
     }
 
     setLoading(loginBtn, true);
+    authBusy = true;
     try {
         await setPersistence(auth, browserLocalPersistence);
         await signInWithEmailAndPassword(auth, email, password);
@@ -303,6 +349,7 @@ loginBtn?.addEventListener('click', async () => {
         redirectToMain();
     } catch (error) {
         handleFirebaseError(error);
+        authBusy = false;
     } finally {
         setLoading(loginBtn, false);
     }
@@ -333,18 +380,20 @@ registerBtn?.addEventListener('click', async () => {
         showToast("Iltimos, barcha maydonlarni to'ldiring", 'error');
         return;
     }
-    if (takenUsernames.includes(username.toLowerCase())) {
+    setLoading(registerBtn, true);
+    if (await isUsernameTaken(username)) {
         setInputState(regUsername, 'error');
         showToast(`@${username} band, boshqa nom tanlang`, 'error');
+        setLoading(registerBtn, false);
         return;
     }
-
-    setLoading(registerBtn, true);
+    authBusy = true;
     try {
         const credential  = await createUserWithEmailAndPassword(auth, email, password);
         const user        = credential.user;
         const displayName = `${firstName} ${lastName}`;
-        const avatar      = `https://ui-avatars.com/api/?name=${encodeURIComponent(displayName)}&background=random&color=fff`;
+        const avatar      = '';   // rasm yo'q bo'lsa ilova ismning bosh harfidan avatar yasaydi
+        await updateProfile(user, { displayName });
 
         await setDoc(doc(db, "users", user.uid), {
             uid:         user.uid,
@@ -354,6 +403,7 @@ registerBtn?.addEventListener('click', async () => {
             username:    username.toLowerCase(),
             email:       email,
             photoURL:    avatar,
+            bio: '', followers: [], following: [],
             createdAt:   serverTimestamp(),
             lastSeen:    serverTimestamp()
         });
@@ -362,6 +412,7 @@ registerBtn?.addEventListener('click', async () => {
         redirectToMain();
     } catch (error) {
         handleFirebaseError(error);
+        authBusy = false;
     } finally {
         setLoading(registerBtn, false);
     }
@@ -371,9 +422,8 @@ registerBtn?.addEventListener('click', async () => {
 // ─── 17. Auth State Observer ────────────────
 onAuthStateChanged(auth, (user) => {
     if (user) {
-        // Agar foydalanuvchi sessiyasi mavjud bo'lsa — to'g'ridan-to'g'ri yo'naltirish
-        // window.location.href = 'main.html';
-        console.log('[RIVION] Aktiv sessiya:', user.displayName || user.email);
+        // Sessiya bor bo'lsa — to'g'ridan-to'g'ri ilovaga (login/ro'yxat jarayoni bo'lmasa)
+        if (!authBusy) window.location.href = 'main.html';
     }
 });
 
@@ -399,11 +449,11 @@ document.querySelectorAll('.auth-input').forEach(input => {
 });
 
 
-// ─── 20. Animated Stats Counter ─────────────
-function animateCount(el, target, suffix = '', duration = 1800) {
+// ─── 20. Haqiqiy statistika ─────────────────
+function animateCount(el, target, suffix = '', duration = 1200) {
     if (!el) return;
     let start = 0;
-    const step = Math.ceil(target / (duration / 16));
+    const step = Math.max(1, Math.ceil(target / (duration / 16)));
     const timer = setInterval(() => {
         start = Math.min(start + step, target);
         el.textContent = start.toLocaleString('uz-UZ') + suffix;
@@ -411,15 +461,20 @@ function animateCount(el, target, suffix = '', duration = 1800) {
     }, 16);
 }
 
-const statsRow = document.querySelector('.stats-row');
-if (statsRow) {
-    const observer = new IntersectionObserver(entries => {
-        if (entries[0].isIntersecting) {
-            animateCount(document.getElementById('stat-users'),     124000, '+');
-            animateCount(document.getElementById('stat-posts'),       8500, '+');
-            animateCount(document.getElementById('stat-countries'),     42, '');
-            observer.disconnect();
-        }
-    }, { threshold: 0.3 });
-    observer.observe(statsRow);
-}
+(async () => {
+    const usersEl = document.getElementById('stat-users');
+    const postsEl = document.getElementById('stat-posts');
+    const countriesEl = document.getElementById('stat-countries');
+    countriesEl?.closest('.stat-item')?.previousElementSibling?.remove(); // ortiqcha ajratgich
+    countriesEl?.closest('.stat-item')?.remove();                          // "Mamlakat" — haqiqiy ma'lumot yo'q
+    try {
+        const u = await getCountFromServer(collection(db, 'users'));
+        animateCount(usersEl, u.data().count);
+        const p = await getCountFromServer(collection(db, 'posts'));
+        animateCount(postsEl, p.data().count);
+        const label = postsEl?.parentElement?.querySelector('.stat-label');
+        if (label) label.textContent = 'Post';
+    } catch (e) {
+        document.querySelector('.stats-row')?.remove();   // ruxsat yo'q bo'lsa soxta raqam ko'rsatmaymiz
+    }
+})();
